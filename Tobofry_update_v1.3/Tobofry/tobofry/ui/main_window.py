@@ -1,0 +1,748 @@
+"""Tobofry main window: Office-style ribbon, module sidebar, project tabs, notifications panel."""
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QSize, Qt, Signal
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QCheckBox, QDockWidget, QFileDialog,
+                               QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+                               QSplitter, QStackedWidget, QTabBar,
+                               QVBoxLayout, QWidget)
+
+from .. import config
+from ..core import updater
+from ..core.providers import PRESETS, make_llm
+from ..db import ProjectDB
+from ..version import APP_NAME, COPYRIGHT, CREATOR, __version__
+from .modules import MODULES
+from .pages import HomePage, ProjectsPage, SettingsPage, StudioPage
+from . import pages2, pages3, pages4, pages5
+from ..services import prompts as prompt_lib
+from ..services import http as webhttp, monitor as mon, net
+from .theme import ACCENTS, stylesheet
+from .widgets import Ribbon, icon, open_path, smooth_scrolling
+
+SUPPORTED = (".docx", ".pdf", ".txt", ".md")
+
+
+def _glyph_icon(text, colour, size=64):
+    from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor(colour))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(2, 2, size - 4, size - 4, 14, 14)
+    f = QFont("Segoe UI", int(size * (0.34 if len(text) > 1 else 0.5)))
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(QColor("white"))
+    p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, text)
+    p.end()
+    return QIcon(pm)
+
+
+class _UpdSignals(QObject):
+    netchg = Signal(bool)
+    found = Signal(dict, bool)
+    failed = Signal(str, bool)
+    progress = Signal(float)
+    ready = Signal()
+
+
+class NewProjectDialog(QDialog):
+    def __init__(self, parent, name=""):
+        super().__init__(parent)
+        self.setWindowTitle("New project")
+        self.setMinimumWidth(460)
+        f = QFormLayout(self)
+        self.name = QLineEdit(name)
+        self.desc = QPlainTextEdit()
+        self.desc.setFixedHeight(70)
+        self.conf = QCheckBox("Confidential (local AI model only)")
+        f.addRow("Project name", self.name)
+        f.addRow("Description / objectives", self.desc)
+        f.addRow("", self.conf)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, offline=False):
+        super().__init__()
+        self.offline = offline
+        self.cfg = config.load_config()
+        self.db = ProjectDB(config.app_dir() / "tobofry.db", self.cfg["projects_root"])
+        self.current_pid = None
+        self.current_df, self.current_df_path = None, None
+        self.db_seeded = self.db.seed_prompts(prompt_lib.builtin_prompts())
+        webhttp.EMAIL = self.cfg.get("contact_email", "")
+        if not offline:
+            webhttp.CACHE_DIR = str(config.app_dir() / "cache")
+            net.apply_settings(self.cfg)
+        from .. import core as _core
+        _core.CONTEXT_CHARS = int(self.cfg.get("context_chars") or 0) or None
+        self.setWindowTitle(f"{APP_NAME} {__version__} \u2014 created by {CREATOR}")
+        self.setMinimumSize(480, 360)
+        scr = QApplication.primaryScreen()
+        if scr is not None:
+            g = scr.availableGeometry()
+            self.resize(min(1360, int(g.width() * 0.94)), min(860, int(g.height() * 0.92)))
+            self._small_screen = g.width() < 1400 or g.height() < 900
+        else:
+            self.resize(1360, 860)
+            self._small_screen = False
+        self.setAcceptDrops(True)
+        logo = config.resource_path("assets/tobofry.png")
+        if logo.exists():
+            self.setWindowIcon(QIcon(str(logo)))
+        self.scale = float(self.cfg.get("ui_scale", 100)) / 100
+
+        central = QWidget()
+        cv = QVBoxLayout(central)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(0)
+        # title bar
+        tb = QFrame()
+        tb.setObjectName("titleBar")
+        th = QHBoxLayout(tb)
+        th.setContentsMargins(14, 6, 14, 6)
+        t1 = QLabel("TOBOFRY")
+        t1.setObjectName("appTitle")
+        t2 = QLabel("AI research workstation · manuscripts, verification and research projects")
+        t2.setObjectName("appSub")
+        t2.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        t2.setMinimumWidth(0)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search everything...  (Ctrl+F)")
+        self.search.setMinimumWidth(140)
+        self.search.setMaximumWidth(260)
+        self.search.returnPressed.connect(self._global_search)
+        self.bell = QPushButton("Alerts")
+        self.bell.setIcon(icon(self, "SP_MessageBoxInformation"))
+        self.bell.clicked.connect(self.toggle_notifications)
+        self.logo_lbl = QLabel()
+        lp = config.resource_path("assets/tobofry_64.png")
+        if lp.exists():
+            self.logo_lbl.setPixmap(QPixmap(str(lp)).scaled(30, 30, Qt.AspectRatioMode.KeepAspectRatio,
+                                                            Qt.TransformationMode.SmoothTransformation))
+        th.addWidget(self.logo_lbl)
+        th.addWidget(t1)
+        th.addSpacing(10)
+        th.addWidget(t2)
+        th.addStretch(1)
+        th.addWidget(self.search)
+        th.addWidget(self.bell)
+        cv.addWidget(tb)
+        # ribbon
+        self.ribbon = Ribbon()
+        self._build_ribbon()
+        cv.addWidget(self.ribbon)
+        # project tabs
+        tabrow = QHBoxLayout()
+        tabrow.setContentsMargins(8, 6, 8, 0)
+        self.ptabs = QTabBar()
+        self.ptabs.setObjectName("projectTabs")
+        self.ptabs.setTabsClosable(True)
+        self.ptabs.setMovable(True)
+        self.ptabs.setExpanding(False)
+        self.ptabs.currentChanged.connect(self._tab_changed)
+        self.ptabs.tabCloseRequested.connect(self._close_tab)
+        lab = QLabel("Open projects:")
+        lab.setStyleSheet("color: gray")
+        tabrow.addWidget(lab)
+        tabrow.addWidget(self.ptabs, 1)
+        cv.addLayout(tabrow)
+        # body: sidebar + pages
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.sidebar = QListWidget()
+        self.sidebar.setObjectName("sidebar")
+        self.sidebar.setMinimumWidth(150)
+        self.sidebar.setMaximumWidth(520)
+        self.sidebar.setIconSize(QSize(18, 18))
+        self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.stack = QStackedWidget()
+        self.pages = {}
+        self.scrolls = {}
+        for key, name, desc in MODULES:
+            it = QListWidgetItem(name)
+            it.setData(Qt.ItemDataRole.UserRole, key)
+            it.setToolTip(desc)
+            self.sidebar.addItem(it)
+            pg = {"systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
+                  "compare": pages5.ComparePage, "lab": pages5.LabToolsPage, "language": pages4.LanguagePage, "writing": pages4.WritingToolsPage, "integrity": pages4.IntegrityPage,
+                  "plagiarism": pages4.PlagiarismPage, "ipmanager": pages4.IPManagerPage,
+                  "connectors": pages4.ConnectorsPage, "assistant": pages3.AssistantPage, "prompts": pages3.PromptLibraryPage, "home": HomePage, "projects": ProjectsPage, "studio": StudioPage, "settings": SettingsPage,
+                  "literature": pages2.LiteraturePage, "journals": pages2.JournalPage, "data": pages2.DataLabPage, "figures": pages2.FiguresPage,
+                  "editorial": pages2.EditorialPage, "ip": pages2.IPPage, "presentation": pages2.PresentationPage,
+                  "references": pages2.ReferencesPage, "bioinfo": pages2.BioPage, "monitor": pages2.MonitorPage,
+                  "collab": pages2.CollabPage, "integrations": pages2.IntegrationsPage}.get(key)
+            w = pg(self)
+            self.pages[key] = w
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QFrame.Shape.NoFrame)
+            sc.setWidget(w)
+            self.scrolls[key] = sc
+            self.stack.addWidget(sc)
+        self.sidebar.currentRowChanged.connect(self._sidebar_changed)
+        self.body_split = QSplitter(Qt.Orientation.Horizontal)
+        self.body_split.addWidget(self.sidebar)
+        self.body_split.addWidget(self.stack)
+        self.body_split.setStretchFactor(1, 1)
+        self.body_split.setSizes([int(self.cfg.get("sidebar_width", 260)), 1100])
+        self.body_split.setChildrenCollapsible(False)
+        body.addWidget(self.body_split, 1)
+        cv.addLayout(body, 1)
+        self._sidebar_icons()
+        smooth_scrolling(self)
+        self.setCentralWidget(central)
+        # notifications dock
+        self.dock = QDockWidget("Notifications", self)
+        self.notes = QListWidget()
+        self.dock.setWidget(self.notes)
+        self.dock.setMinimumWidth(300)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
+        self.dock.hide()
+        # status bar
+        self.sb_proj = QLabel()
+        self.sb_ai = QLabel()
+        self.statusBar().addWidget(self.sb_proj, 1)
+        self._proj_text = ""
+        from PySide6.QtCore import QTimer as _QT
+        self._msg_timer = _QT(self)
+        self._msg_timer.setSingleShot(True)
+        self._msg_timer.timeout.connect(lambda: self.sb_proj.setText(self._proj_text))
+        self.net_lbl = QLabel("")
+        self.statusBar().addPermanentWidget(self.net_lbl)
+        self.statusBar().addPermanentWidget(self.sb_ai)
+        self.statusBar().addPermanentWidget(QLabel(f"Tobofry {__version__} \u00b7 {CREATOR}  "))
+        self.upd = _UpdSignals()
+        self.upd.found.connect(self._update_found)
+        self.upd.failed.connect(self._update_failed)
+        self.upd.netchg.connect(self._net_changed)
+        self.upd_net = self.upd.netchg
+        self.tray = None
+        try:
+            from PySide6.QtWidgets import QSystemTrayIcon
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                self.tray = QSystemTrayIcon(icon(self, "SP_ComputerIcon"), self)
+                self.tray.setToolTip(APP_NAME)
+                self.tray.show()
+        except Exception:
+            self.tray = None
+        from PySide6.QtCore import QTimer
+        self.net_timer = QTimer(self)
+        self.net_timer.timeout.connect(self.check_net)
+        if not offline:
+            self.net_timer.start(60 * 1000)
+            QTimer.singleShot(1500, self.check_net)
+        self.mon_timer = QTimer(self)
+        self.mon_timer.timeout.connect(self._daily_check)
+        self.mon_timer.start(30 * 60 * 1000)
+        self.apply_theme(self.cfg["theme"])
+        if self.scale != 1.0:
+            self.set_scale(self.scale, save=False)
+        self.sidebar.setCurrentRow(0)
+        projects = self.db.list_projects()
+        if projects:
+            self.open_project(projects[0]["id"], switch=False)
+        self.refresh_all()
+        if not offline:
+            QTimer.singleShot(20000, self._daily_check)
+        if self.cfg.get("auto_check_updates") and self.cfg.get("update_repo") and not offline:
+            threading.Thread(target=self._check_update, args=(True,), daemon=True).start()
+
+    # ------------------------------------------------------------------ ribbon
+    def _build_ribbon(self):
+        r = self.ribbon
+        home = r.add_tab("Home")
+        r.add_group(home, "Project", [
+            ("new", "New\nproject", "SP_FileDialogNewFolder", self.new_project_dialog, "Create a research project"),
+            ("open", "Projects", "SP_DirOpenIcon", lambda: self.goto("projects"), "Open the Project Manager"),
+            ("upload", "Upload\nmanuscript", "SP_ArrowUp", self.pick_and_add_files, "Add a manuscript to the project")])
+        r.add_group(home, "Manuscript", [
+            ("revise", "Verified\nrevision", "SP_MediaPlay", self._ribbon_revise, "Run the verified revision workflow"),
+            ("results", "Open\nresults", "SP_DialogOpenButton", self._open_last_results, "Open the latest output folder")])
+        r.add_group(home, "AI", [
+            ("assistant", "AI\nAssistant", "SP_MessageBoxQuestion", lambda: self.goto("assistant"), "Run any prompt or command"),
+            ("prompts", "Prompt\nLibrary", "SP_FileDialogListView", lambda: self.goto("prompts"), "All prompts and instructions"),
+            ("palette", "Commands\n(Ctrl+K)", "SP_CommandLink", self.command_palette, "Find and run anything")])
+        r.add_group(home, "Workspace", [
+            ("dash", "Dashboard", "SP_ComputerIcon", lambda: self.goto("home"), "Home dashboard"),
+            ("alerts", "Alerts", "SP_MessageBoxInformation", self.toggle_notifications, "Show notifications")])
+        ms = r.add_tab("Manuscript")
+        r.add_group(ms, "Revise", [
+            ("studio", "Manuscript\nStudio", "SP_FileIcon", lambda: self.goto("studio"), "Open Manuscript Studio"),
+            ("start", "Start\nrevision", "SP_MediaPlay", self._ribbon_revise, "Start the verified revision")])
+        r.add_group(ms, "Peer review", [
+            ("reviewers", "Reviewer\ncomments", "SP_FileDialogDetailedView", lambda: self.goto("editorial"),
+             "Editorial & Peer Review"),
+            ("refs", "References", "SP_FileDialogListView", lambda: self.goto("references"), "Reference Manager")])
+        res = r.add_tab("Research")
+        r.add_group(res, "Discover", [
+            ("lit", "Literature", "SP_FileDialogContentsView", lambda: self.goto("literature"), "Literature Intelligence"),
+            ("jrnl", "Journals", "SP_FileDialogInfoView", lambda: self.goto("journals"), "Journal Finder and reference style"),
+            ("monitor", "Daily\nmonitor", "SP_BrowserReload", lambda: self.goto("monitor"), "Daily AI Monitor")])
+        r.add_group(res, "Analyse and create", [
+            ("data", "Data and\nstatistics", "SP_DriveHDIcon", lambda: self.goto("data"), "Open module"),
+            ("fig", "Figures", "SP_DesktopIcon", lambda: self.goto("figures"), "Open module"),
+            ("ip", "Proposal\nand IP", "SP_FileDialogInfoView", lambda: self.goto("ip"), "Open module"),
+            ("ppt", "Presentation", "SP_TitleBarMaxButton", lambda: self.goto("presentation"), "Open module")])
+        view = r.add_tab("View")
+        r.add_group(view, "Zoom", [
+            ("zin", "Zoom in\n(Ctrl +)", "SP_ArrowUp", lambda: self.set_scale(self.scale + 0.1), "Make everything larger"),
+            ("zout", "Zoom out\n(Ctrl \u2212)", "SP_ArrowDown", lambda: self.set_scale(self.scale - 0.1), "Make everything smaller"),
+            ("z100", "100%\n(Ctrl 0)", "SP_DialogResetButton", lambda: self.set_scale(1.0), "Reset zoom")])
+        r.add_group(view, "Layout", [
+            ("side", "Sidebar\n(Ctrl+B)", "SP_FileDialogListView", self.toggle_sidebar, "Show or hide the module list"),
+            ("rib", "Ribbon\n(Ctrl+F1)", "SP_TitleBarShadeButton", self.toggle_ribbon, "Collapse or expand the ribbon"),
+            ("size", "Window\nsize", "SP_TitleBarNormalButton", self.window_size_menu, "Choose a window size")])
+        r.add_group(view, "Colour", [
+            ("accent", "Colour\ntheme", "SP_DesktopIcon", self.choose_accent, "Choose the accent colour")])
+        r.add_group(view, "Theme", [
+            ("light", "Light", "SP_DialogYesButton", lambda: self.apply_theme("light", save=True), "Light theme"),
+            ("dark", "Dark", "SP_DialogNoButton", lambda: self.apply_theme("dark", save=True), "Dark theme")])
+        r.add_group(view, "Window", [
+            ("full", "Full screen\n(F11)", "SP_TitleBarMaxButton", self.toggle_fullscreen, "Toggle full screen (F11, Esc to leave)")])
+        r.add_group(view, "Panels", [
+            ("notes", "Notifications", "SP_MessageBoxInformation", self.toggle_notifications, "Toggle panel")])
+        hlp = r.add_tab("Help")
+        r.add_group(hlp, "Tobofry", [
+            ("settings", "Settings", "SP_FileDialogDetailedView", lambda: self.goto("settings"), "Settings & Security"),
+            ("update", "Check for\nupdates", "SP_BrowserReload", lambda: threading.Thread(
+                target=self._check_update, args=(False,), daemon=True).start(), "Check GitHub for a newer version"),
+            ("about", "About", "SP_MessageBoxQuestion", self._about, "About Tobofry")])
+
+    # ------------------------------------------------------------------ navigation
+    def goto(self, key):
+        for i in range(self.sidebar.count()):
+            if self.sidebar.item(i).data(Qt.ItemDataRole.UserRole) == key:
+                self.sidebar.setCurrentRow(i)
+                return
+
+    def _sidebar_changed(self, row):
+        key = self.sidebar.item(row).data(Qt.ItemDataRole.UserRole)
+        self.stack.setCurrentWidget(self.scrolls[key])
+        self.pages[key].refresh()
+
+    def refresh_all(self, select_upload=None):
+        for key, w in self.pages.items():
+            if key == "studio":
+                w.refresh(select_upload)
+            else:
+                w.refresh()
+        p = self.db.get_project(self.current_pid) if self.current_pid else None
+        self._proj_text = f"  Project: {p['name']}" if p else "  No project open — drop a manuscript on the window"
+        if not self._msg_timer.isActive():
+            self.sb_proj.setText(self._proj_text)
+        self.sb_ai.setText(f"AI: {self.cfg['provider']} / {self.cfg['model'] or '(choose a model in Settings)'}   ")
+        n = self.db.unread_count()
+        self.bell.setText(f"Alerts ({n})" if n else "Alerts")
+        self.notes.clear()
+        for x in self.db.list_notifications():
+            self.notes.addItem(f"{x['created'][:16]}  {x['text']}")
+
+    def status(self, msg):
+        """Show a message in the status bar for 6 seconds (one line, never drawn over other text)."""
+        self.sb_proj.setText("  " + str(msg))
+        self._msg_timer.start(6000)
+
+    def notify(self, text, level="info", pid=None):
+        self.db.notify(text, level, pid)
+        self.status(text)
+        self.refresh_all()
+
+    def toggle_notifications(self):
+        self.dock.setVisible(not self.dock.isVisible())
+        if self.dock.isVisible():
+            self.db.mark_notifications_read()
+            self.refresh_all()
+
+    def apply_theme(self, name, save=False):
+        QApplication.instance().setStyleSheet(stylesheet(name, self.cfg.get("accent", "Blue"), self.scale))
+        self.cfg["theme"] = name
+        if save:
+            config.save_config(self.cfg)
+
+    # ------------------------------------------------------------------ projects
+    def open_project(self, pid, switch=True):
+        for i in range(self.ptabs.count()):
+            if self.ptabs.tabData(i) == pid:
+                self.ptabs.setCurrentIndex(i)
+                break
+        else:
+            p = self.db.get_project(pid)
+            i = self.ptabs.addTab(p["name"])
+            self.ptabs.setTabData(i, pid)
+            self.ptabs.setCurrentIndex(i)
+        self.current_pid = pid
+        if switch:
+            self.goto("projects")
+        self.refresh_all()
+
+    def _tab_changed(self, i):
+        if i >= 0:
+            self.current_pid = self.ptabs.tabData(i)
+            self.refresh_all()
+
+    def close_project_tab(self, pid):
+        for i in range(self.ptabs.count()):
+            if self.ptabs.tabData(i) == pid:
+                self._close_tab(i)
+                return
+
+    def _close_tab(self, i):
+        self.ptabs.removeTab(i)
+        if self.ptabs.count() == 0:
+            self.current_pid = None
+            self.refresh_all()
+
+    def new_project_dialog(self, name=""):
+        d = NewProjectDialog(self, name if isinstance(name, str) else "")
+        if d.exec() != QDialog.DialogCode.Accepted or not d.name.text().strip():
+            return None
+        pid = self.db.create_project(d.name.text().strip(), d.desc.toPlainText().strip(), d.conf.isChecked())
+        self.notify(f"Project '{d.name.text().strip()}' created.", "info", pid)
+        self.open_project(pid)
+        return pid
+
+    def add_file_to_project(self, pid, path):
+        uid = self.db.add_upload(pid, path)
+        self.db.notify(f"Uploaded {Path(path).name} to '{self.db.get_project(pid)['name']}'.", "info", pid)
+        return uid
+
+    def add_files(self, paths):
+        paths = [p for p in paths if Path(p).suffix.lower() in SUPPORTED]
+        if not paths:
+            QMessageBox.information(self, APP_NAME, "Supported files: .docx, .pdf, .txt, .md")
+            return
+        if not self.current_pid:
+            pid = self.db.create_project(Path(paths[0]).stem)
+            self.db.notify(f"Project '{Path(paths[0]).stem}' created from dropped file.", "info", pid)
+            self.open_project(pid, switch=False)
+        uid = None
+        for p in paths:
+            uid = self.add_file_to_project(self.current_pid, p)
+        self.goto("studio")
+        self.refresh_all(select_upload=uid)
+
+    def pick_and_add_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Choose manuscript", "", "Manuscripts (*.docx *.pdf *.txt *.md)")
+        if files:
+            self.add_files(files)
+
+    def _ribbon_revise(self):
+        self.goto("studio")
+        self.pages["studio"].start()
+
+    def _open_last_results(self):
+        if not self.current_pid:
+            return
+        for r in self.db.list_runs(self.current_pid):
+            if r["out_dir"] and Path(r["out_dir"]).exists():
+                open_path(r["out_dir"])
+                return
+        self.status("No finished revision for this project yet.")
+
+    def _global_search(self):
+        pages3.SearchDialog(self, self.search.text()).exec()
+
+    # ------------------------------------------------------------------ keys / monitor
+    def keys(self):
+        c = self.cfg
+        return {"ncbi_api_key": config.get_api_key(c, "ncbi"), "s2_api_key": config.get_api_key(c, "s2"),
+                "lens_token": config.get_api_key(c, "lens")}
+
+    def check_net(self):
+        import threading as _t
+
+        def work():
+            was = not net.is_offline()
+            net.check()
+            self.upd_net.emit(was)
+        _t.Thread(target=work, daemon=True).start()
+
+    def _net_changed(self, was_online):
+        on = not net.is_offline()
+        self.net_lbl.setText("\u25cf Online  " if on else ("\u25cf Offline (by choice)  " if net.FORCED_OFFLINE
+                                                           else "\u25cf Offline  "))
+        self.net_lbl.setStyleSheet("color: #b9f6ca;" if on else "color: #ffd180;")
+        self.offline = not on
+        if on and not was_online:
+            self.status("Back online - online checks and the daily monitor are running again.")
+            self._daily_check()
+        elif not on and was_online:
+            self.status("Offline - Tobofry keeps working; online look-ups wait until you reconnect.")
+
+    def tray_message(self, title, text):
+        if self.tray is not None:
+            self.tray.showMessage(title, text)
+
+    def _daily_check(self):
+        import datetime as _d
+        today = _d.date.today().isoformat()
+        if self.cfg.get("ip_last_reminder") != today:
+            try:
+                for r, msg in pages5.store(self).inv_alerts():
+                    self.db.notify(f"Inventory: {r['name']} {msg}", "warning")
+            except Exception:
+                pass
+            try:
+                pages4.ip_reminders(self.db)
+                self.cfg["ip_last_reminder"] = today
+                config.save_config(self.cfg)
+            except Exception:
+                pass
+        if net.is_offline() or self.db.last_monitor_day() == _d.date.today().isoformat() or \
+                not self.db.list_watches(active_only=True):
+            return
+        mp = self.pages["monitor"]
+        if not mp.w.busy():
+            mp.run_now(quiet=True)
+
+    # ------------------------------------------------------------------ AI
+    def make_client(self, confidential=False, key=None):
+        c = self.cfg
+        if confidential and c["provider"] not in config.LOCAL_PROVIDERS:
+            raise RuntimeError("This project is confidential: choose 'Ollama (local)', 'LM Studio (local)' or "
+                               "'No AI (checks only)' in Settings & Security, or untick 'Confidential' in the "
+                               "Project Manager.")
+        key = key if key is not None else config.get_api_key(c, c["provider"])
+        if PRESETS.get(c["provider"], {}).get("key", True) and not key:
+            raise RuntimeError("No API key set for " + c["provider"] + ". Enter it in Settings & Security, or choose "
+                               "'No AI (checks only)' to run the reference, citation and word-count checks without AI.")
+        return make_llm(c["provider"], c["base_url"], c["model"], key, c["temperature"], c.get("max_output_tokens", 8192))
+
+    # ------------------------------------------------------------------ window mode
+    def toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showMaximized() if self.cfg.get("window_mode") == "maximized" else self.showNormal()
+        else:
+            self.showFullScreen()
+
+    # ------------------------------------------------------------------ scale, layout, colour
+    def set_scale(self, sc, save=True):
+        self.scale = max(0.7, min(2.0, round(sc, 2)))
+        self.cfg["ui_scale"] = int(round(self.scale * 100))
+        self.ribbon.set_scale(self.scale)
+        self.sidebar.setIconSize(QSize(int(18 * self.scale), int(18 * self.scale)))
+        self.apply_theme(self.cfg.get("theme", "light"))
+        self.status(f"Zoom {self.cfg['ui_scale']}%")
+        if save:
+            config.save_config(self.cfg)
+
+    def toggle_sidebar(self):
+        self.sidebar.setVisible(not self.sidebar.isVisible())
+
+    def toggle_ribbon(self):
+        self.ribbon.set_collapsed(not self.ribbon.collapsed)
+
+    def window_size_menu(self):
+        from PySide6.QtWidgets import QInputDialog
+        opts = ["Fit to screen (maximized)", "Full screen", "1280 \u00d7 720", "1366 \u00d7 768", "1600 \u00d7 900",
+                "1920 \u00d7 1080", "Custom..."]
+        c, ok = QInputDialog.getItem(self, "Window size", "Size:", opts, 0, False)
+        if not ok:
+            return
+        if c.startswith("Fit"):
+            self.showMaximized()
+        elif c == "Full screen":
+            self.showFullScreen()
+        elif c.startswith("Custom"):
+            w, ok1 = QInputDialog.getInt(self, "Window width", "Width (pixels):", self.width(), 480, 7680)
+            h, ok2 = QInputDialog.getInt(self, "Window height", "Height (pixels):", self.height(), 360, 4320)
+            if ok1 and ok2:
+                self.showNormal()
+                self.resize(w, h)
+        else:
+            w, h = [int(x) for x in c.split(" \u00d7 ")]
+            self.showNormal()
+            self.resize(w, h)
+
+    def choose_accent(self):
+        from PySide6.QtWidgets import QInputDialog
+        names = list(ACCENTS)
+        c, ok = QInputDialog.getItem(self, "Colour theme", "Accent colour:", names,
+                                     names.index(self.cfg.get("accent", "Blue")), False)
+        if ok:
+            self.cfg["accent"] = c
+            self.apply_theme(self.cfg.get("theme", "light"), save=True)
+
+    def _sidebar_icons(self):
+        icons = {"home": "SP_ComputerIcon", "projects": "SP_DirIcon", "assistant": "SP_MessageBoxQuestion",
+                 "prompts": "SP_FileDialogListView", "studio": "SP_FileIcon", "literature": "SP_FileDialogContentsView",
+                 "journals": "SP_FileDialogInfoView", "data": "SP_DriveHDIcon", "figures": "SP_DesktopIcon",
+                 "editorial": "SP_FileDialogDetailedView", "ip": "SP_DialogSaveButton", "presentation": "SP_TitleBarMaxButton",
+                 "references": "SP_DirLinkIcon", "bioinfo": "SP_DriveNetIcon", "monitor": "SP_BrowserReload",
+                 "collab": "SP_DirHomeIcon", "integrations": "SP_DriveCDIcon", "settings": "SP_FileDialogDetailedView"}
+        glyphs = {"language": ("Aa", "#1565c0"), "compare": ("⇄", "#6a1b9a"), "writing": ("✎", "#2e7d32"),
+                  "integrity": ("✓", "#00897b"), "plagiarism": ("%", "#c62828"), "systematic": ("Σ", "#ef6c00"),
+                  "pdflib": ("P", "#b71c1c"), "lab": ("⚗", "#00838f"), "ipmanager": ("©", "#5d4037"),
+                  "connectors": ("⇌", "#455a64")}
+        for i in range(self.sidebar.count()):
+            it = self.sidebar.item(i)
+            key = it.data(Qt.ItemDataRole.UserRole)
+            if key in glyphs:
+                it.setIcon(_glyph_icon(*glyphs[key]))
+            else:
+                it.setIcon(icon(self, icons.get(key, "SP_FileIcon")))
+
+    def command_palette(self):
+        pages3.CommandPalette(self).exec()
+
+    def keyPressEvent(self, e):
+        from PySide6.QtCore import Qt as _Qt
+        ctrl = bool(e.modifiers() & _Qt.KeyboardModifier.ControlModifier)
+        if ctrl and e.key() == _Qt.Key.Key_K:
+            self.command_palette()
+        elif ctrl and e.key() == _Qt.Key.Key_F:
+            self._global_search()
+        elif ctrl and e.key() in (_Qt.Key.Key_Plus, _Qt.Key.Key_Equal):
+            self.set_scale(self.scale + 0.1)
+        elif ctrl and e.key() == _Qt.Key.Key_Minus:
+            self.set_scale(self.scale - 0.1)
+        elif ctrl and e.key() == _Qt.Key.Key_0:
+            self.set_scale(1.0)
+        elif ctrl and e.key() == _Qt.Key.Key_B:
+            self.toggle_sidebar()
+        elif ctrl and e.key() == _Qt.Key.Key_F1:
+            self.toggle_ribbon()
+        elif e.key() == _Qt.Key.Key_F11:
+            self.toggle_fullscreen()
+        elif e.key() == _Qt.Key.Key_Escape and self.isFullScreen():
+            self.showNormal()
+        else:
+            super().keyPressEvent(e)
+
+    # ------------------------------------------------------------------ drag and drop
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() and any(u.toLocalFile().lower().endswith(SUPPORTED) for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.add_files([u.toLocalFile() for u in e.mimeData().urls()])
+
+    # ------------------------------------------------------------------ updates
+    def _check_update(self, silent):
+        try:
+            self.upd.found.emit(updater.check_latest(self.cfg.get("update_repo", "")), silent)
+        except Exception as e:
+            self.upd.failed.emit(str(e), silent)
+
+    def _update_failed(self, msg, silent):
+        if not silent:
+            QMessageBox.information(self, APP_NAME, f"Could not check for updates:\n{msg}")
+
+    def _update_found(self, info, silent):
+        if not info["newer"]:
+            if not silent:
+                QMessageBox.information(self, APP_NAME, f"You have the latest version ({__version__}).")
+            return
+        self.db.notify(f"Tobofry {info['version']} is available.", "info")
+        self.refresh_all()
+        if QMessageBox.question(self, APP_NAME, f"Tobofry {info['version']} is available (you have {__version__}).\n\n"
+                                f"{info['notes'][:800]}\n\nDownload, verify and install it now? Tobofry will restart."
+                                ) != QMessageBox.StandardButton.Yes:
+            return
+        if not updater.is_frozen():
+            QMessageBox.information(self, APP_NAME, "Running from source: update with git pull instead.")
+            return
+        from .pages2 import Worker
+
+        def done(new):
+            try:
+                self.db.audit("update installed", {"version": info["version"]}, module="Settings & Security")
+                updater.install_and_restart(new)
+                QApplication.instance().quit()
+            except Exception as e:
+                QMessageBox.warning(self, APP_NAME, f"Update failed:\n{e}")
+        self._upd_worker = Worker(self.pages["settings"], done)
+        self.status("Downloading the update in the background...")
+        self._upd_worker.start(lambda: updater.download_and_verify(info))
+
+    def _about(self):
+        from PySide6.QtWidgets import QTabWidget, QTextBrowser, QVBoxLayout
+
+        from .. import legal
+        d = QDialog(self)
+        d.setWindowTitle(f"About {APP_NAME}")
+        d.resize(820, 600)
+        lay = QVBoxLayout(d)
+        tabs = QTabWidget()
+        about = QTextBrowser()
+        about.setOpenExternalLinks(True)
+        logo = config.resource_path("assets/tobofry_64.png")
+        img = f'<img src="{logo.as_posix()}" width="64" height="64">' if logo.exists() else ""
+        about.setHtml(f"{img}<h2>Tobofry {__version__}</h2>"
+                      f"<p><b>Created by {CREATOR}</b><br>{COPYRIGHT}. All rights reserved.</p>"
+                      "<p>AI research workstation: projects, verified manuscript revision, AI assistant and "
+                      "commands, prompt library, literature and journals, references, statistics, figures, "
+                      "peer review, proposals and IP drafts, presentations, bioinformatics and patents, "
+                      "daily monitor, collaboration and integrations. Every module is always available.</p>"
+                      "<p>Tobofry includes open-source components used under their own licences: see the "
+                      "<b>Third-party notices</b> tab.</p>"
+                      f"<p>Data folder: {config.app_dir()}<br>Projects: {self.cfg['projects_root']}</p>")
+        lic = QTextBrowser()
+        lic.setPlainText(legal.LICENSE)
+        notices = QTextBrowser()
+        notices.setOpenExternalLinks(True)
+        notices.setMarkdown(legal.NOTICES)
+        tabs.addTab(about, "About")
+        tabs.addTab(lic, "Licence")
+        tabs.addTab(notices, "Third-party notices")
+        priv = QTextBrowser()
+        priv.setPlainText(legal.PRIVACY)
+        tabs.addTab(priv, "Privacy")
+        lay.addWidget(tabs)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        d.exec()
+
+    def closeEvent(self, e):
+        try:
+            from ..services import ltpack
+            ltpack.stop()
+        except Exception:
+            pass
+        sp = self.pages.get("settings")
+        try:
+            saved = config.load_config()
+            key_now = sp.key.text().strip()
+            unsaved = (sp.provider.currentText() != saved.get("provider") or sp.model.text().strip() != saved.get("model")
+                       or key_now != (config.get_api_key(saved, sp.provider.currentText()) or ""))
+        except Exception:
+            unsaved = False
+        if unsaved:
+            ans = QMessageBox.question(self, APP_NAME, "Your AI settings (provider, model or key) have changes that are "
+                                       "not saved. Save them before closing?",
+                                       QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard |
+                                       QMessageBox.StandardButton.Cancel)
+            if ans == QMessageBox.StandardButton.Cancel:
+                e.ignore()
+                return
+            if ans == QMessageBox.StandardButton.Save:
+                sp.save()
+            else:
+                self.cfg.update(provider=saved.get("provider"), base_url=saved.get("base_url"), model=saved.get("model"))
+        try:
+            self.cfg["sidebar_width"] = self.body_split.sizes()[0]
+            config.save_config(self.cfg)
+        except Exception:
+            pass
+        st = self.pages["studio"]
+        if st.worker and st.worker.is_alive():
+            if QMessageBox.question(self, APP_NAME, "A revision is running. Quit anyway?") != QMessageBox.StandardButton.Yes:
+                e.ignore()
+                return
+            st.cancel_ev.set()
+        e.accept()
