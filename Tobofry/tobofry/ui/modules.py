@@ -1,6 +1,7 @@
 """Tobofry modules. Every module is always available: there are no phases, locks or limits."""
 
 MODULES = [
+    ("document", "Document", "Your manuscript as pages: review, accept or reject changes, comments, approve."),
     ("home", "Home Dashboard", "Projects, alerts, tasks and progress."),
     ("projects", "Project Manager", "Projects, manuscript versions, runs and every project file."),
     ("assistant", "AI Assistant & Commands", "Run any prompt or free command on your project files."),

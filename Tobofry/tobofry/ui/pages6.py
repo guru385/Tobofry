@@ -465,6 +465,12 @@ class WorkflowPage(_Page):
 
     def _event(self, ev):
         k = ev.get("kind")
+        dp = getattr(self.app, "pages", {}).get("document")
+        if dp is not None and hasattr(dp, "on_workflow_event"):
+            try:
+                dp.on_workflow_event(ev) if k != "__done__" else None
+            except Exception:  # noqa: BLE001
+                pass
         if k == "__done__":
             self._load(ev["folder"])
             self.thread = None
@@ -473,6 +479,11 @@ class WorkflowPage(_Page):
             self.app.db.audit("revision workflow", {"folder": ev["folder"]}, self.app.current_pid, self.title)
             self.app.refresh_all()
             self._enable()
+            if dp is not None and hasattr(dp, "on_workflow_event"):
+                try:
+                    dp.on_workflow_event(ev)
+                except Exception:  # noqa: BLE001
+                    pass
             return
         if k == "__failed__":
             self.thread = None

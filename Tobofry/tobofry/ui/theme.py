@@ -1,6 +1,6 @@
 """Office-style themes: light/dark, five accent colours, and an app-wide scale (zoom)."""
 
-ACCENTS = {"Blue": ("#1f5f8b", "#3b86c0"), "Teal": ("#0f766e", "#2bb3a3"), "Purple": ("#5b3a9e", "#9b7be0"),
+ACCENTS = {"Navy": ("#1d3f6e", "#2c5288"), "Blue": ("#1f5f8b", "#3b86c0"), "Teal": ("#0f766e", "#2bb3a3"), "Purple": ("#5b3a9e", "#9b7be0"),
            "Green": ("#2e7d32", "#5fb565"), "Crimson": ("#9f1239", "#e0577a"), "Graphite": ("#3f4a56", "#8a99a8")}
 
 _BASE = """
@@ -66,6 +66,14 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QMenu {{ background: {input}; border: 1px solid {border}; padding: 4px; }}
 QMenu::item {{ padding: 5px 20px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {accent}; color: white; }}
+QListWidget#backstageMenu {{ background: {accent}; color: white; border: none; border-radius: 0; padding-top: 18px;
+   font-size: {fs_app}pt; }}
+QListWidget#backstageMenu::item {{ padding: 11px 22px; color: white; }}
+QListWidget#backstageMenu::item:selected {{ background: {accent2}; border-left: 4px solid #e8a33d; font-weight: 600; }}
+QPushButton#fileButton {{ background: {accent}; color: white; border: none; border-radius: 0; padding: 7px 20px;
+   font-weight: 600; }}
+QPushButton#fileButton:hover {{ background: {accent2}; }}
+QFrame#backBar {{ background: {panel}; border-bottom: 1px solid {border}; }}
 QToolTip {{ background: {panel}; color: {fg}; border: 1px solid {border}; padding: 4px; }}
 """
 
@@ -77,7 +85,7 @@ DARK = dict(bg="#1d1f23", fg="#e6e6e6", muted="#a0a4aa", panel="#2a2d33", border
 
 def stylesheet(name: str, accent: str = "Blue", scale: float = 1.0) -> str:
     base = dict(DARK if name == "dark" else LIGHT)
-    a1, a2 = ACCENTS.get(accent, ACCENTS["Blue"])
+    a1, a2 = ACCENTS.get(accent, ACCENTS["Navy"])
     if name == "dark":
         a1, a2 = a2, a1
     fs = 10 * scale

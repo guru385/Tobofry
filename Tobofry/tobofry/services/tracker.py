@@ -135,7 +135,7 @@ class ChangeTracker:
             for tok in b[j1:j2]:                     # insert / replace: add new tokens
                 out.append(Item(tok, "ins", ins_label or label, None))
         out += trailing
-        slot.items = _merge(out)
+        slot.items = _group(out)
         self._record(slot, step, label, old, slot.text, reason)
         return True
 
@@ -254,6 +254,24 @@ class ChangeTracker:
         return out_path
 
 
+def _group(items):
+    """Within each run of changed tokens, put deletions before insertions (one replacement per edit)."""
+    out, buf = [], []
+
+    def flush():
+        if buf:
+            out.extend([x for x in buf if x.kind == "del"] + [x for x in buf if x.kind == "ins"])
+            buf.clear()
+    for it in items:
+        if it.kind == "keep":
+            flush()
+            out.append(it)
+        else:
+            buf.append(it)
+    flush()
+    return out
+
+
 def _merge(items):
     out = []
     for it in items:
@@ -334,6 +352,7 @@ def _clear(p_el):
 
 def _emit(p_el, items, rmap, mode, ids, date, show_deleted, OxmlElement, qn, _mark):
     last_rpr = rmap.get("default")
+    open_wrap, open_key = None, None
     for it in items:
         if it.kind == "keep" or it.orig is not None:
             rpr = _rpr_at(rmap, it.orig)
@@ -341,6 +360,9 @@ def _emit(p_el, items, rmap, mode, ids, date, show_deleted, OxmlElement, qn, _ma
         else:
             rpr = last_rpr
         if it.kind == "keep":
+            if open_wrap is not None and it.text.isspace() and mode == "tracked":
+                pass                                  # a space between two changed words stays inside the change
+            open_wrap, open_key = None, None
             p_el.append(_mk_run(it.text, rpr, OxmlElement, qn))
             continue
         if mode == "clean":
@@ -355,11 +377,13 @@ def _emit(p_el, items, rmap, mode, ids, date, show_deleted, OxmlElement, qn, _ma
                         OxmlElement, qn)
             p_el.append(r)
             continue
-        # tracked
-        tag = "w:ins" if it.kind == "ins" else "w:del"
-        w = _mark(tag, ids, _author(it.label), date)
-        w.append(_mk_run(it.text, rpr, OxmlElement, qn, deleted=it.kind == "del"))
-        p_el.append(w)
+        # tracked: neighbouring tokens of the same change go into one w:ins / w:del
+        key = (it.kind, it.label)
+        if open_wrap is None or open_key != key or open_wrap.getparent() is not p_el or p_el[-1] is not open_wrap:
+            open_wrap = _mark("w:ins" if it.kind == "ins" else "w:del", ids, _author(it.label), date)
+            open_key = key
+            p_el.append(open_wrap)
+        open_wrap.append(_mk_run(it.text, rpr, OxmlElement, qn, deleted=it.kind == "del"))
 
 
 def _merge_runs(p_el):

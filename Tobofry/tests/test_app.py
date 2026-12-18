@@ -54,7 +54,7 @@ def test_gui_full_workflow(env):
     w = MainWindow(offline=True)
     w.show()
     app.processEvents()
-    assert w.sidebar.count() == 29
+    assert w.sidebar.count() == 30
     # drop a manuscript with no project open -> project is created automatically
     src = env / "Biofilm manuscript.docx"
     make_docx(src)

@@ -20,7 +20,7 @@ from ..db import ProjectDB
 from ..version import APP_NAME, COPYRIGHT, CREATOR, __version__
 from .modules import MODULES
 from .pages import HomePage, ProjectsPage, SettingsPage, StudioPage
-from . import pages2, pages3, pages4, pages5, pages6
+from . import pages2, pages3, pages4, pages5, pages6, wordshell
 from ..services import prompts as prompt_lib
 from ..services import http as webhttp, monitor as mon, net
 from .theme import ACCENTS, stylesheet
@@ -143,7 +143,13 @@ class MainWindow(QMainWindow):
         cv.addWidget(tb)
         # ribbon
         self.ribbon = Ribbon()
-        self._build_ribbon()
+        self.word_mode = self.cfg.get("ui_layout", "word") == "word"
+        self._build_word_ribbon() if self.word_mode else self._build_ribbon()
+        self.file_btn = QPushButton("File")
+        self.file_btn.setObjectName("fileButton")
+        self.file_btn.clicked.connect(lambda: self.goto("backstage"))
+        self.ribbon.setCornerWidget(self.file_btn, Qt.Corner.TopLeftCorner)
+        self.file_btn.setVisible(self.word_mode)
         cv.addWidget(self.ribbon)
         # project tabs
         tabrow = QHBoxLayout()
@@ -160,6 +166,20 @@ class MainWindow(QMainWindow):
         tabrow.addWidget(lab)
         tabrow.addWidget(self.ptabs, 1)
         cv.addLayout(tabrow)
+        # "back to document" bar (Word layout, when a tool is open)
+        self.back_bar = QFrame()
+        self.back_bar.setObjectName("backBar")
+        bb = QHBoxLayout(self.back_bar)
+        bb.setContentsMargins(10, 3, 10, 3)
+        self.back_btn = QPushButton("\u2039  Back to document")
+        self.back_btn.clicked.connect(lambda: self.goto("document"))
+        self.back_lbl = QLabel("")
+        self.back_lbl.setStyleSheet("font-weight:600")
+        bb.addWidget(self.back_btn)
+        bb.addSpacing(12)
+        bb.addWidget(self.back_lbl, 1)
+        cv.addWidget(self.back_bar)
+        self.back_bar.hide()
         # body: sidebar + pages
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -178,7 +198,7 @@ class MainWindow(QMainWindow):
             it.setData(Qt.ItemDataRole.UserRole, key)
             it.setToolTip(desc)
             self.sidebar.addItem(it)
-            pg = {"workflow": pages6.WorkflowPage, "systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
+            pg = {"document": wordshell.DocumentPage, "workflow": pages6.WorkflowPage, "systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
                   "compare": pages5.ComparePage, "lab": pages5.LabToolsPage, "language": pages4.LanguagePage, "writing": pages4.WritingToolsPage, "integrity": pages4.IntegrityPage,
                   "plagiarism": pages4.PlagiarismPage, "ipmanager": pages4.IPManagerPage,
                   "connectors": pages4.ConnectorsPage, "assistant": pages3.AssistantPage, "prompts": pages3.PromptLibraryPage, "home": HomePage, "projects": ProjectsPage, "studio": StudioPage, "settings": SettingsPage,
@@ -194,6 +214,10 @@ class MainWindow(QMainWindow):
             sc.setWidget(w)
             self.scrolls[key] = sc
             self.stack.addWidget(sc)
+        bs = wordshell.BackstagePage(self)
+        self.pages["backstage"] = bs
+        self.scrolls["backstage"] = bs
+        self.stack.addWidget(bs)
         self.sidebar.currentRowChanged.connect(self._sidebar_changed)
         self.body_split = QSplitter(Qt.Orientation.Horizontal)
         self.body_split.addWidget(self.sidebar)
@@ -222,6 +246,8 @@ class MainWindow(QMainWindow):
         self._msg_timer = _QT(self)
         self._msg_timer.setSingleShot(True)
         self._msg_timer.timeout.connect(lambda: self.sb_proj.setText(self._proj_text))
+        self.doc_lbl = QLabel("")
+        self.statusBar().addPermanentWidget(self.doc_lbl)
         self.net_lbl = QLabel("")
         self.statusBar().addPermanentWidget(self.net_lbl)
         self.statusBar().addPermanentWidget(self.sb_ai)
@@ -253,6 +279,10 @@ class MainWindow(QMainWindow):
         if self.scale != 1.0:
             self.set_scale(self.scale, save=False)
         self.sidebar.setCurrentRow(0)
+        if self.word_mode:
+            self.sidebar.setVisible(bool(self.cfg.get("word_show_sidebar", False)))
+        else:
+            self.goto("home")
         projects = self.db.list_projects()
         if projects:
             self.open_project(projects[0]["id"], switch=False)
@@ -329,13 +359,180 @@ class MainWindow(QMainWindow):
     def goto(self, key):
         for i in range(self.sidebar.count()):
             if self.sidebar.item(i).data(Qt.ItemDataRole.UserRole) == key:
+                if self.sidebar.currentRow() == i:
+                    self._sidebar_changed(i)
                 self.sidebar.setCurrentRow(i)
                 return
+        if key in self.scrolls:
+            self.stack.setCurrentWidget(self.scrolls[key])
+            self.pages[key].refresh()
+            self._update_back_bar(key)
 
     def _sidebar_changed(self, row):
         key = self.sidebar.item(row).data(Qt.ItemDataRole.UserRole)
         self.stack.setCurrentWidget(self.scrolls[key])
         self.pages[key].refresh()
+        self._update_back_bar(key)
+
+    def _update_back_bar(self, key):
+        if not getattr(self, "word_mode", False):
+            self.back_bar.hide()
+            return
+        show = key not in ("document", "backstage")
+        self.back_bar.setVisible(show)
+        self.ribbon.setVisible(key != "backstage" or False)
+        if show:
+            name = next((n for k, n, _ in MODULES if k == key), key)
+            self.back_lbl.setText(name)
+
+    def set_doc_status(self, words, changes):
+        self.doc_lbl.setText(f"{words:,} words \u00b7 {changes} changes   ")
+
+    def word_action(self, name):
+        if name == "submit":
+            pg = self.pages["workflow"]
+            pg.refresh()
+            pg.prepare_submission()
+        elif name == "update":
+            threading.Thread(target=self._check_update, args=(False,), daemon=True).start()
+
+    def set_layout(self, layout):
+        """Switch between the Word-style layout and the classic sidebar layout (no restart needed)."""
+        self.cfg["ui_layout"] = layout
+        config.save_config(self.cfg)
+        self.word_mode = layout == "word"
+        while self.ribbon.count():
+            w = self.ribbon.widget(0)
+            self.ribbon.removeTab(0)
+            w.deleteLater()
+        self.ribbon.buttons = {}
+        self._build_word_ribbon() if self.word_mode else self._build_ribbon()
+        self.file_btn.setVisible(self.word_mode)
+        self.sidebar.setVisible(not self.word_mode)
+        self.ribbon.set_scale(self.scale)
+        self.goto("document" if self.word_mode else "home")
+
+    def _doc_do(self, fn):
+        self.goto("document")
+        getattr(self.pages["document"], fn)()
+
+    def _doc_view(self, mode):
+        self.goto("document")
+        dp = self.pages["document"]
+        dp.view_cb.setCurrentIndex([k for k, _ in wordshell.VIEWS].index(mode))
+
+    def _build_word_ribbon(self):
+        """Word-style tabs: Home, Review, References, Research, Data & Lab, Submit, View, Help (File is the button)."""
+        r = self.ribbon
+        g = lambda k: (lambda: self.goto(k))  # noqa: E731
+        home = r.add_tab("Home")
+        r.add_group(home, "Document", [
+            ("w_open", "Open", "SP_DialogOpenButton", g("backstage"), "Open a file (recent files first)"),
+            ("w_doc", "Document\nview", "SP_FileIcon", g("document"), "Your manuscript as pages"),
+            ("w_word", "Edit in\nWord", "SP_FileDialogDetailedView", lambda: self._doc_do("edit_in_word"),
+             "Type and format in Microsoft Word"),
+            ("w_back", "Bring back\nfrom Word", "SP_ArrowBack", lambda: self._doc_do("bring_back"),
+             "Add your Word edits as a new version")])
+        r.add_group(home, "Project", [
+            ("new", "New\nproject", "SP_FileDialogNewFolder", self.new_project_dialog, "Create a research project"),
+            ("upload", "Add\nmanuscript", "SP_ArrowUp", self.pick_and_add_files, "Add a manuscript to the project"),
+            ("open", "Projects", "SP_DirOpenIcon", g("projects"), "Project Manager")])
+        r.add_group(home, "Tobofry", [
+            ("w_wf", "Revision\nWorkflow", "SP_MediaPlay", lambda: self._doc_do("start_workflow"),
+             "Word, sentence, content, literature, guideline, references - one click"),
+            ("w_lang", "Spelling &&\nGrammar", "SP_DialogApplyButton", g("language"), "Language Editor (offline)"),
+            ("assistant", "AI\nAssistant", "SP_MessageBoxQuestion", g("assistant"), "Run any prompt or command"),
+            ("palette", "All tools\n(Ctrl+K)", "SP_CommandLink", self.command_palette, "Find and run anything")])
+        rev = r.add_tab("Review")
+        r.add_group(rev, "Proofing", [
+            ("w_sg", "Spelling &&\nGrammar", "SP_DialogApplyButton", g("language"), "Language Editor"),
+            ("w_int", "Integrity", "SP_MessageBoxWarning", g("integrity"), "Statistics, retractions, images"),
+            ("w_plag", "Similarity\ncheck", "SP_FileDialogContentsView", g("plagiarism"), "Similarity checks")])
+        r.add_group(rev, "Revision", [
+            ("w_start", "Start\nrevision", "SP_MediaPlay", lambda: self._doc_do("start_workflow"), "Run the workflow"),
+            ("w_set", "Workflow\nsettings", "SP_FileDialogDetailedView", g("workflow"), "Steps, Auto/Manual, style"),
+            ("w_mon", "Live\nmonitor", "SP_DesktopIcon", lambda: self.pages["workflow"].show_monitor(),
+             "Watch the revision as it happens"),
+            ("studio", "Verified\nrevision", "SP_FileIcon", g("studio"), "Manuscript Studio")])
+        r.add_group(rev, "Show", [
+            ("w_vc", "Colour-\ncoded", "SP_DesktopIcon", lambda: self._doc_view("colour"), "Changes coloured by type"),
+            ("w_vt", "Word\nmarkup", "SP_FileDialogDetailedView", lambda: self._doc_view("tracked"), "Tracked changes"),
+            ("w_vf", "Final", "SP_DialogYesButton", lambda: self._doc_view("final"), "All changes accepted"),
+            ("w_vo", "Original", "SP_DialogNoButton", lambda: self._doc_view("original"), "All changes rejected")])
+        r.add_group(rev, "Changes", [
+            ("w_acc", "Accept", "SP_DialogApplyButton", lambda: self._doc_do("accept"), "Accept this change"),
+            ("w_rej", "Reject", "SP_DialogCancelButton", lambda: self._doc_do("reject"), "Reject this change"),
+            ("w_prev", "Previous", "SP_ArrowLeft", lambda: self._doc_do("prev"), "Previous change"),
+            ("w_next", "Next", "SP_ArrowRight", lambda: self._doc_do("next"), "Next change")])
+        r.add_group(rev, "Finish", [
+            ("w_save", "Save as\nversion", "SP_DialogSaveButton", lambda: self._doc_do("save_version"),
+             "Write your decisions into a new version"),
+            ("w_appr", "Approve\nfinal", "SP_DialogYesButton", lambda: self._doc_do("approve"), "Approve the final version"),
+            ("w_cmp", "Compare", "SP_FileDialogListView", g("compare"), "Compare two versions"),
+            ("w_com", "New\ncomment", "SP_MessageBoxInformation", lambda: self._doc_do("new_comment"), "Add a comment")])
+        refs = r.add_tab("References")
+        r.add_group(refs, "Citations", [
+            ("w_style", "Citation\nstyle", "SP_FileDialogContentsView", lambda: (self.goto("workflow"),
+                                                                                self.pages["workflow"].restyle()),
+             "Change the citation style of any version"),
+            ("w_del", "References\nto delete", "SP_TrashIcon", lambda: (self.goto("workflow"),
+                                                                         self.pages["workflow"].choose_deletions()),
+             "Remove references and their citations")])
+        r.add_group(refs, "Library", [
+            ("refs", "Reference\nManager", "SP_FileDialogListView", g("references"), "RIS, BibTeX, Zotero, Mendeley"),
+            ("lit", "Find\npapers", "SP_FileDialogContentsView", g("literature"), "Literature Intelligence"),
+            ("w_pdf", "PDF\nlibrary", "SP_DirIcon", g("pdflib"), "Your papers, searchable")])
+        res = r.add_tab("Research")
+        r.add_group(res, "Discover", [
+            ("lit2", "Literature", "SP_FileDialogContentsView", g("literature"), "Literature Intelligence"),
+            ("w_sr", "Systematic\nreview", "SP_FileDialogDetailedView", g("systematic"), "PRISMA, meta-analysis"),
+            ("jrnl", "Journals", "SP_FileDialogInfoView", g("journals"), "Journal Finder"),
+            ("monitor", "Daily\nmonitor", "SP_BrowserReload", g("monitor"), "Daily AI Monitor")])
+        r.add_group(res, "Specialist", [
+            ("bio", "Bioinformatics\n&& patents", "SP_DriveNetIcon", g("bioinfo"), "Specialist databases"),
+            ("w_pdf2", "PDF\nlibrary", "SP_DirIcon", g("pdflib"), "Ask your papers")])
+        dl = r.add_tab("Data && Lab")
+        r.add_group(dl, "Analyse", [
+            ("data", "Data &&\nstatistics", "SP_DriveHDIcon", g("data"), "Data & Statistics Lab"),
+            ("fig", "Figures", "SP_DesktopIcon", g("figures"), "Figures & Models Studio"),
+            ("w_lab", "Lab\ntools", "SP_ComputerIcon", g("lab"), "Power, notebook, protocols, qPCR")])
+        r.add_group(dl, "Present", [
+            ("ppt", "Presentation", "SP_TitleBarMaxButton", g("presentation"), "Slides and graphical abstracts")])
+        sub = r.add_tab("Submit")
+        r.add_group(sub, "Journal", [
+            ("w_sub", "Prepare\nsubmission", "SP_DialogSaveButton", lambda: self.word_action("submit"),
+             "Journal-formatted package (after approval)"),
+            ("jrnl2", "Find a\njournal", "SP_FileDialogInfoView", g("journals"), "Journal Finder"),
+            ("w_wt", "Writing\ntools", "SP_FileDialogDetailedView", g("writing"), "Cover letters, titles, reviewer sim")])
+        r.add_group(sub, "After submission", [
+            ("reviewers", "Reviewer\ncomments", "SP_FileDialogDetailedView", g("editorial"), "Editorial & Peer Review"),
+            ("ip", "Proposal\n&& IP", "SP_FileDialogInfoView", g("ip"), "Proposals, patents"),
+            ("w_ipm", "IP\nmanager", "SP_DialogSaveButton", g("ipmanager"), "Filings and deadlines"),
+            ("w_con", "Connectors", "SP_DriveNetIcon", g("connectors"), "Grammarly/Paperpal, AJE, LanguageTool")])
+        view = r.add_tab("View")
+        r.add_group(view, "Layout", [
+            ("w_lw", "Word\nstyle", "SP_FileIcon", lambda: self.set_layout("word"), "Ribbon and document view"),
+            ("w_lc", "Classic", "SP_FileDialogListView", lambda: self.set_layout("classic"), "Sidebar of all modules"),
+            ("side", "Module list\n(Ctrl+B)", "SP_FileDialogListView", self.toggle_sidebar, "Show or hide all modules"),
+            ("rib", "Ribbon\n(Ctrl+F1)", "SP_TitleBarShadeButton", self.toggle_ribbon, "Collapse or expand the ribbon")])
+        r.add_group(view, "Zoom", [
+            ("zin", "Zoom in", "SP_ArrowUp", lambda: self.set_scale(self.scale + 0.1), "Larger"),
+            ("zout", "Zoom out", "SP_ArrowDown", lambda: self.set_scale(self.scale - 0.1), "Smaller"),
+            ("z100", "100%", "SP_DialogResetButton", lambda: self.set_scale(1.0), "Reset zoom")])
+        r.add_group(view, "Theme", [
+            ("light", "Light", "SP_DialogYesButton", lambda: self.apply_theme("light", save=True), "Light theme"),
+            ("dark", "Dark", "SP_DialogNoButton", lambda: self.apply_theme("dark", save=True), "Dark theme"),
+            ("accent", "Colour", "SP_DesktopIcon", self.choose_accent, "Accent colour")])
+        r.add_group(view, "Window", [
+            ("full", "Full screen\n(F11)", "SP_TitleBarMaxButton", self.toggle_fullscreen, "F11, Esc to leave"),
+            ("notes", "Notifications", "SP_MessageBoxInformation", self.toggle_notifications, "Alerts panel"),
+            ("dash", "Dashboard", "SP_ComputerIcon", g("home"), "Home dashboard")])
+        hlp = r.add_tab("Help")
+        r.add_group(hlp, "Tobofry", [
+            ("settings", "Settings", "SP_FileDialogDetailedView", g("settings"), "Settings & Security"),
+            ("integrations", "Integrations", "SP_DriveCDIcon", g("integrations"), "Keys and software"),
+            ("update", "Check for\nupdates", "SP_BrowserReload", lambda: self.word_action("update"), "Check GitHub"),
+            ("about", "About", "SP_MessageBoxQuestion", self._about, "About Tobofry")])
 
     def refresh_all(self, select_upload=None):
         """Refresh the visible page now; the others a few at a time in idle moments (no freeze)."""
