@@ -17,12 +17,54 @@ def _data_dir() -> Path:
     return (Path(base) / "tobofry" / "data") if base else Path(__file__).resolve().parents[1] / "data"
 
 
-@lru_cache(maxsize=1)
+_WN_LOCK = __import__("threading").Lock()
+
+
 def wordnet():
+    with _WN_LOCK:
+        return _wordnet()
+
+
+def preload():
+    """Warm up the dictionary and word lists in a background thread (call once at start-up)."""
+    import threading
+
+    def go():
+        try:
+            _words_data()
+            _speller()
+            _speller1()
+            wordnet()
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=go, daemon=True).start()
+
+
+@lru_cache(maxsize=1)
+def _wordnet():
+    """WordNet, unpacked once into the user folder (reading it straight from the zip is ~8x slower)."""
+    import zipfile
+
     import nltk
-    p = str(_data_dir() / "nltk_data")
-    if p not in nltk.data.path:
-        nltk.data.path.insert(0, p)
+    from nltk.corpus.reader import wordnet as _W
+    _W.WordNetCorpusReader.map_wn = lambda self, version="wordnet": None   # we load WordNet 3.0 itself: no mapping
+    src = _data_dir() / "nltk_data" / "corpora" / "wordnet.zip"
+    root = None
+    try:
+        from .. import config
+        root = config.app_dir() / "cache" / "nltk_data"
+        target = root / "corpora" / "wordnet"
+        stamp = target / ".size"
+        size = str(src.stat().st_size)
+        if not (stamp.exists() and stamp.read_text() == size):
+            (root / "corpora").mkdir(parents=True, exist_ok=True)
+            zipfile.ZipFile(src).extractall(root / "corpora")
+            stamp.write_text(size)
+    except Exception:  # noqa: BLE001 - fall back to the bundled zip
+        root = None
+    for p in ([str(root)] if root else []) + [str(_data_dir() / "nltk_data")]:
+        if p not in nltk.data.path:
+            nltk.data.path.insert(0, p) if p == str(root) else nltk.data.path.append(p)
     from nltk.corpus import wordnet as wn
     wn.ensure_loaded()
     return wn
@@ -35,9 +77,67 @@ def _speller():
 
 
 @lru_cache(maxsize=1)
-def _wn_words() -> frozenset:
+def _speller1():
+    from spellchecker import SpellChecker
+    return SpellChecker(language="en", distance=1)
+
+
+@lru_cache(maxsize=1)
+def _words_data() -> dict:
+    """WordNet lemma names and irregular forms, pre-extracted (loads in milliseconds)."""
+    import gzip
+    import json
+    p = _data_dir() / "wn_words.json.gz"
+    if p.exists():
+        with gzip.open(p, "rt", encoding="utf-8") as f:
+            d = json.load(f)
+        return {"lemmas": frozenset(d["lemmas"]), "exc": d["exc"]}
     wn = wordnet()
-    return frozenset(w.lower() for w in wn.all_lemma_names() if "_" not in w)
+    return {"lemmas": frozenset(w.lower() for w in wn.all_lemma_names() if "_" not in w),
+            "exc": {k: v for pos in "nvar" for k, v in wn._exception_map[pos].items()}}
+
+
+def _wn_words() -> frozenset:
+    return _words_data()["lemmas"]
+
+
+_SUFFIXES = (("ies", "y"), ("ves", "f"), ("ves", "fe"), ("ses", "s"), ("xes", "x"), ("zes", "z"), ("ches", "ch"),
+             ("shes", "sh"), ("men", "man"), ("s", ""), ("es", "e"), ("es", ""), ("ed", "e"), ("ed", ""), ("ied", "y"),
+             ("ing", "e"), ("ing", ""), ("er", ""), ("er", "e"), ("est", ""), ("est", "e"), ("ier", "y"), ("iest", "y"),
+             ("ly", ""), ("ily", "y"))
+
+
+def morph_known(w: str) -> bool:
+    """Fast stand-in for WordNet's morphy(): is w an inflected form of a dictionary word?"""
+    d = _words_data()
+    if w in d["exc"]:
+        return True
+    lem = d["lemmas"]
+    for suf, rep in _SUFFIXES:
+        if w.endswith(suf) and len(w) > len(suf) + 1:
+            base = w[: -len(suf)] + rep
+            if base in lem:
+                return True
+            if suf in ("ed", "ing", "er", "est") and len(base) > 2 and base[-1] == base[-2] and base[:-1] in lem:
+                return True    # stopped -> stop, running -> run
+    return False
+
+
+@lru_cache(maxsize=50000)
+def spell_candidates(w: str) -> tuple:
+    """Likely corrections, most common first. Edit distance 1 always; distance 2 only for short words
+    (distance 2 on long words is very slow and rarely right)."""
+    w = w.lower()
+    c = set(_speller1().candidates(w) or ())
+    if (not c - {w}) and len(w) <= 9:
+        c = set(_speller().candidates(w) or ())
+    c.discard(w)
+    sp = _speller1()
+    return tuple(sorted(c, key=lambda x: -sp.word_usage_frequency(x)))
+
+
+def word_freq(w: str) -> float:
+    return _speller1().word_usage_frequency(w)
 
 
 # ======================================================================= dictionary
@@ -266,7 +366,7 @@ class Checker:
         lw = w.lower().strip("'")
         if not lw or lw in self.user or len(lw) <= 2 or lw in SCIENCE_WORDS or lw in self.doc_terms:
             return True
-        if not _speller().unknown([lw]):
+        if not _speller1().unknown([lw]):
             return True
         if lw in _wn_words():
             return True
@@ -274,15 +374,14 @@ class Checker:
         # accept British/American variants of known words
         for rx, rep in UK_US:
             alt = re.sub(rx, rep, lw) if isinstance(rep, str) else re.sub(rx, rep, lw)
-            if alt != lw and (alt in _wn_words() or not _speller().unknown([alt])):
+            if alt != lw and (alt in _wn_words() or not _speller1().unknown([alt])):
                 return True
         # a common word one or two letters away is a much more likely reading (occured -> occurred)
-        corr = _speller().correction(lw)
-        if corr and corr != lw and _speller().word_usage_frequency(corr) > 1e-6:
+        cands = spell_candidates(lw)
+        if cands and word_freq(cands[0]) > 1e-6:
             return False
         # plurals and inflections of WordNet entries
-        wn = wordnet()
-        return bool(wn.morphy(lw))
+        return morph_known(lw)
 
     def _want(self, cat):
         return self.cats is None or cat in self.cats
@@ -297,7 +396,8 @@ class Checker:
         # unknown words used 3+ times with no close common word are treated as the paper's own terms
         from collections import Counter
         cnt = Counter(w.lower() for p in paras for w in WORD_RX.findall(p))
-        self.doc_terms = {w for w, c in cnt.items() if c >= 3 and not ((_speller().candidates(w) or set()) - {w})}
+        sp = _speller1()
+        self.doc_terms = {w for w, c in cnt.items() if c >= 3 and sp.unknown([w]) and not spell_candidates(w)}
         variety = self.variety
         if variety == "auto":
             variety = self._detect_variety(" ".join(paras))
@@ -357,6 +457,28 @@ class Checker:
             w = m.group(2).lower()
             if not (w.startswith(("hour", "honest", "honor", "honour", "heir")) or m.group(2).isupper()):
                 add(m.start(), m.start() + 2, "Grammar", f"Use 'a' before '{m.group(2)}'.", [_match_case(m.group(1), "a")], "a_an")
+        for m in re.finditer(r"\b(an)\s+((?:uni|use|usu|uti|eu|one\b|once)\w*)", t, re.I):
+            add(m.start(), m.start() + 2, "Grammar", f"Use 'a' before '{m.group(2)}' (it starts with a 'y' or 'w' sound).",
+                [_match_case(m.group(1), "a")], "a_an_sound")
+        # subject-verb agreement at the start of a sentence (the safest place to judge it)
+        sing = r"(therapy|treatment|study|analysis|method|approach|result|finding|sample|patient|test|model|strain|" \
+               r"protein|gene|cell|group|value|difference|outcome|infection|intervention|technique|assay|system|survey)"
+        plur = r"(results|findings|studies|patients|samples|cells|groups|values|differences|outcomes|participants|" \
+               r"strains|proteins|genes|methods|analyses|infections|isolates|mice|rats|children|data sets)"
+        fix_s = {"have": "has", "were": "was", "are": "is"}
+        fix_p = {"has": "have", "was": "were", "is": "are"}
+        for s0, e0 in sentences(t):
+            sent = t[s0:e0]
+            m = re.match(rf"\s*(?:(?:The|This|That|Each|Every|Our|A|An|One)\s+)?(?:[A-Za-z-]+\s+){{0,2}}{sing}\s+(have|were|are)\b", sent)
+            if m and not re.search(r"\b(and|or|of|with|in)\b", sent[:m.start(2)]):
+                a, b = s0 + m.start(2), s0 + m.end(2)
+                add(a, b, "Grammar", f"Subject and verb do not agree: '{m.group(1)}' is singular.",
+                    [fix_s[m.group(2)]], "agree_sing")
+            m = re.match(rf"\s*(?:(?:The|These|Those|Our|All|Both|Most|Many|Some)\s+)?(?:[A-Za-z-]+\s+){{0,2}}{plur}\s+(has|was|is)\b", sent)
+            if m and not re.search(r"\b(of|each|every)\b", sent[:m.start(2)]):
+                a, b = s0 + m.start(2), s0 + m.end(2)
+                add(a, b, "Grammar", f"Subject and verb do not agree: '{m.group(1)}' is plural.",
+                    [fix_p[m.group(2)]], "agree_plur")
         for s, e in sentences(t):
             sent = t[s:e]
             lead = len(sent) - len(sent.lstrip())
@@ -408,8 +530,7 @@ class Checker:
                 if variety in ("UK", "US"):
                     self._variety(add, m, w, variety)
                 continue
-            cand = [c for c in sorted(_speller().candidates(w.lower()) or [], key=lambda c: -_speller().word_usage_frequency(c))
-                    if _speller().word_usage_frequency(c) > 2e-7][:4]
+            cand = [c for c in spell_candidates(w.lower()) if word_freq(c) > 2e-7][:4]
             add(m.start(), m.end(), "Spelling", f"Possible spelling mistake: '{w}'. Add it to your dictionary if correct.",
                 [_match_case(w, c) for c in cand if c != w.lower()], "spelling")
         return out
@@ -421,7 +542,7 @@ class Checker:
         if variety == "US":
             for rx, rep in UK_US:
                 alt = re.sub(rx, rep, lw) if isinstance(rep, str) else re.sub(rx, rep, lw)
-                if alt != lw and (alt in _wn_words() or not _speller().unknown([alt])):
+                if alt != lw and (alt in _wn_words() or not _speller1().unknown([alt])):
                     add(m.start(), m.end(), "Consistency", f"American spelling is used elsewhere: '{alt}'.",
                         [_match_case(w, alt)], "variety")
                     return

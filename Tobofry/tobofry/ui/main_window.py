@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QCheckBo
                                QSplitter, QStackedWidget, QTabBar,
                                QVBoxLayout, QWidget)
 
+from .library import pick_file, pick_files
 from .. import config
 from ..core import updater
 from ..core.providers import PRESETS, make_llm
@@ -19,7 +20,7 @@ from ..db import ProjectDB
 from ..version import APP_NAME, COPYRIGHT, CREATOR, __version__
 from .modules import MODULES
 from .pages import HomePage, ProjectsPage, SettingsPage, StudioPage
-from . import pages2, pages3, pages4, pages5
+from . import pages2, pages3, pages4, pages5, pages6
 from ..services import prompts as prompt_lib
 from ..services import http as webhttp, monitor as mon, net
 from .theme import ACCENTS, stylesheet
@@ -177,7 +178,7 @@ class MainWindow(QMainWindow):
             it.setData(Qt.ItemDataRole.UserRole, key)
             it.setToolTip(desc)
             self.sidebar.addItem(it)
-            pg = {"systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
+            pg = {"workflow": pages6.WorkflowPage, "systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
                   "compare": pages5.ComparePage, "lab": pages5.LabToolsPage, "language": pages4.LanguagePage, "writing": pages4.WritingToolsPage, "integrity": pages4.IntegrityPage,
                   "plagiarism": pages4.PlagiarismPage, "ipmanager": pages4.IPManagerPage,
                   "connectors": pages4.ConnectorsPage, "assistant": pages3.AssistantPage, "prompts": pages3.PromptLibraryPage, "home": HomePage, "projects": ProjectsPage, "studio": StudioPage, "settings": SettingsPage,
@@ -258,6 +259,8 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         if not offline:
             QTimer.singleShot(20000, self._daily_check)
+        from ..services import language as _lang
+        QTimer.singleShot(2500, _lang.preload)     # dictionary ready before the Language Editor is opened
         if self.cfg.get("auto_check_updates") and self.cfg.get("update_repo") and not offline:
             threading.Thread(target=self._check_update, args=(True,), daemon=True).start()
 
@@ -335,21 +338,51 @@ class MainWindow(QMainWindow):
         self.pages[key].refresh()
 
     def refresh_all(self, select_upload=None):
+        """Refresh the visible page now; the others a few at a time in idle moments (no freeze)."""
+        cur = self.stack.currentWidget()
+        later = []
         for key, w in self.pages.items():
             if key == "studio":
                 w.refresh(select_upload)
-            else:
+            elif self.scrolls.get(key) is cur:
                 w.refresh()
+            else:
+                later.append(w)
+        self._refresh_queue = later
+        if not getattr(self, "_refresh_timer", None):
+            from PySide6.QtCore import QTimer
+            self._refresh_timer = QTimer(self)
+            self._refresh_timer.setInterval(15)
+            self._refresh_timer.timeout.connect(self._refresh_next)
+        self._refresh_timer.start()
         p = self.db.get_project(self.current_pid) if self.current_pid else None
         self._proj_text = f"  Project: {p['name']}" if p else "  No project open — drop a manuscript on the window"
         if not self._msg_timer.isActive():
             self.sb_proj.setText(self._proj_text)
-        self.sb_ai.setText(f"AI: {self.cfg['provider']} / {self.cfg['model'] or '(choose a model in Settings)'}   ")
+        self.sb_ai.setText(f"AI: {self.cfg['provider']}" + ("" if self.cfg["provider"] == "No AI (checks only)" else
+                                                              f" / {self.cfg['model'] or '(choose a model in Settings)'}")
+                           + "   ")
         n = self.db.unread_count()
         self.bell.setText(f"Alerts ({n})" if n else "Alerts")
         self.notes.clear()
         for x in self.db.list_notifications():
             self.notes.addItem(f"{x['created'][:16]}  {x['text']}")
+
+    def _refresh_next(self):
+        q = getattr(self, "_refresh_queue", [])
+        if not q:
+            self._refresh_timer.stop()
+            return
+        w = q.pop(0)
+        try:
+            w.refresh()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def flush_refresh(self):
+        """Finish any queued page refreshes now (used before reading another page's state)."""
+        while getattr(self, "_refresh_queue", []):
+            self._refresh_next()
 
     def status(self, msg):
         """Show a message in the status bar for 6 seconds (one line, never drawn over other text)."""
@@ -430,13 +463,15 @@ class MainWindow(QMainWindow):
             self.db.notify(f"Project '{Path(paths[0]).stem}' created from dropped file.", "info", pid)
             self.open_project(pid, switch=False)
         uid = None
+        from .library import remember
         for p in paths:
+            remember(p, "uploaded to a project")
             uid = self.add_file_to_project(self.current_pid, p)
         self.goto("studio")
         self.refresh_all(select_upload=uid)
 
     def pick_and_add_files(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Choose manuscript", "", "Manuscripts (*.docx *.pdf *.txt *.md)")
+        files, _ = pick_files(self, "Choose manuscript", "", "Manuscripts (*.docx *.pdf *.txt *.md)")
         if files:
             self.add_files(files)
 
@@ -460,7 +495,8 @@ class MainWindow(QMainWindow):
     def keys(self):
         c = self.cfg
         return {"ncbi_api_key": config.get_api_key(c, "ncbi"), "s2_api_key": config.get_api_key(c, "s2"),
-                "lens_token": config.get_api_key(c, "lens")}
+                "lens_token": config.get_api_key(c, "lens"), "brave_key": config.get_api_key(c, "brave"),
+                "serpapi_key": config.get_api_key(c, "serpapi"), "searxng_url": c.get("searxng_url", "")}
 
     def check_net(self):
         import threading as _t
@@ -584,7 +620,7 @@ class MainWindow(QMainWindow):
                  "editorial": "SP_FileDialogDetailedView", "ip": "SP_DialogSaveButton", "presentation": "SP_TitleBarMaxButton",
                  "references": "SP_DirLinkIcon", "bioinfo": "SP_DriveNetIcon", "monitor": "SP_BrowserReload",
                  "collab": "SP_DirHomeIcon", "integrations": "SP_DriveCDIcon", "settings": "SP_FileDialogDetailedView"}
-        glyphs = {"language": ("Aa", "#1565c0"), "compare": ("⇄", "#6a1b9a"), "writing": ("✎", "#2e7d32"),
+        glyphs = {"workflow": ("\u2192", "#283593"), "language": ("Aa", "#1565c0"), "compare": ("⇄", "#6a1b9a"), "writing": ("✎", "#2e7d32"),
                   "integrity": ("✓", "#00897b"), "plagiarism": ("%", "#c62828"), "systematic": ("Σ", "#ef6c00"),
                   "pdflib": ("P", "#b71c1c"), "lab": ("⚗", "#00838f"), "ipmanager": ("©", "#5d4037"),
                   "connectors": ("⇌", "#455a64")}

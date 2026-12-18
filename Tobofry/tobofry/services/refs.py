@@ -49,6 +49,14 @@ def from_raw(text: str) -> dict:
         r["title"] = re.sub(r"^\(?\d{4}\)?\.?\s*", "", parts[1])
     if len(parts) > 2:
         r["journal"] = re.split(r"[;,(]|\d", parts[2])[0].strip()
+    # Vancouver-like tail: 2018;18(3):200-210  or  2018, 18(3), 200-210
+    m = re.search(r"\b(?:19|20)\d{2}[a-z]?\s*[;,]\s*(\d+)\s*(?:\((\w+)\))?\s*[:,]\s*([A-Za-z]?\d+(?:\s*[-–]\s*[A-Za-z]?\d+)?)", t)
+    if m:
+        r["volume"], r["issue"], r["pages"] = m.group(1), m.group(2) or "", m.group(3).replace(" ", "")
+    else:
+        m = re.search(r"\b(\d+)\s*\((\w+)\)\s*[:,]\s*(\d+(?:\s*[-–]\s*\d+)?)", t)
+        if m:
+            r["volume"], r["issue"], r["pages"] = m.group(1), m.group(2), m.group(3).replace(" ", "")
     r["note"] = "Parsed from text; not matched to a database record"
     return r
 

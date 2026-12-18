@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileSystemModel, QInputDialog
                                QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout,
                                QWidget)
 
+from .library import pick_file, pick_files
 from .. import config
 from ..core.extract import read_manuscript
 from ..core.pipeline import Cancelled, Pipeline
@@ -328,7 +329,7 @@ class ProjectsPage(QWidget):
         if not self.pid:
             QMessageBox.information(self, "Tobofry", "Create or select a project first.")
             return
-        files, _ = QFileDialog.getOpenFileNames(self, "Upload manuscript", "", "Manuscripts (*.docx *.pdf *.txt *.md)")
+        files, _ = pick_files(self, "Upload manuscript", "", "Manuscripts (*.docx *.pdf *.txt *.md)")
         for f in files:
             self.app.add_file_to_project(self.pid, f)
         self.app.refresh_all()
@@ -582,7 +583,7 @@ class StudioPage(QWidget):
         self.wc.setText(txt)
 
     def _add(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Add manuscript", "", "Manuscripts (*.docx *.pdf *.txt *.md)")
+        files, _ = pick_files(self, "Add manuscript", "", "Manuscripts (*.docx *.pdf *.txt *.md)")
         if files:
             self.app.add_files(files)
 
@@ -992,6 +993,6 @@ class SettingsPage(QWidget):
         self.app.status("Prompt saved" + (f"; previous version kept as {b.name}" if b else "."))
 
     def _load_prompt(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Load prompt", "", "Text (*.txt *.md)")
+        f, _ = pick_file(self, "Load prompt", "", "Text (*.txt *.md)")
         if f:
             self.prompt.setPlainText(Path(f).read_text(encoding="utf-8", errors="replace"))

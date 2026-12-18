@@ -276,7 +276,14 @@ class Pipeline:
         run = {"timestamp": stamp, "version": __version__, "source_file": str(input_path),
                "model": self.client.describe(), "analysis": analysis,
                "revised_paragraphs": [t for t in revised_texts if t.strip()] + [x["text"] for x in new_refs],
-               "unresolved": unresolved, "changelog": changelog}
+               "unresolved": unresolved, "changelog": changelog,
+               "edits": {str(k): v for k, v in edits.items()},
+               "new_refs": [{"number": x["number"], "text": x["text"],
+                             "rec": {"authors": x["item"].get("authors"), "year": x["item"].get("year"),
+                                     "title": x["item"].get("title"), "journal": x["item"].get("journal"),
+                                     "volume": x["item"].get("volume"), "issue": x["item"].get("issue"),
+                                     "pages": x["item"].get("pages"), "doi": x["item"].get("doi")}} for x in new_refs],
+               "citation_style": style}
         (out / "run.json").write_text(json.dumps(run, indent=2, ensure_ascii=False), encoding="utf-8")
         (out / "_source_converted.docx").unlink(missing_ok=True)
         self.progress(1.0, "Done")

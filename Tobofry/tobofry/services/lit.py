@@ -5,7 +5,9 @@ import re
 
 from . import http
 
-SOURCES = ["OpenAlex", "PubMed", "Europe PMC", "Crossref", "Semantic Scholar", "DOAJ"]
+SOURCES = ["OpenAlex", "PubMed", "Europe PMC", "Crossref", "Semantic Scholar", "DOAJ", "Wikipedia", "Web (SearXNG)",
+           "Web (Brave)", "Web (Google via SerpAPI)"]
+WEB_SOURCES = {"Wikipedia", "Web (SearXNG)", "Web (Brave)", "Web (Google via SerpAPI)"}
 
 
 def _rec(source, title, authors, year, journal, doi="", pmid="", url="", abstract=""):
@@ -150,7 +152,52 @@ def doaj(q, y0, y1, n, keys):
     return out
 
 
-FUNCS = {"OpenAlex": openalex, "PubMed": pubmed, "Europe PMC": europepmc, "Crossref": crossref,
+# ------------------------------------------------------------------ general web search (no AI needed)
+def _web(source, title, url, snippet, year=None):
+    r = _rec(source, title, [], year, "", url=url, abstract=re.sub(r"<[^>]+>", "", snippet or ""))
+    r["web"] = True
+    return r
+
+
+def wikipedia(q, y0, y1, n, keys):
+    """Free, no key."""
+    j = http.get_json("https://en.wikipedia.org/w/api.php", {"action": "query", "list": "search", "srsearch": q,
+                                                              "srlimit": min(n, 50), "format": "json", "utf8": 1})
+    return [_web("Wikipedia", x.get("title"), "https://en.wikipedia.org/wiki/" + x.get("title", "").replace(" ", "_"),
+                 x.get("snippet")) for x in ((j or {}).get("query") or {}).get("search", [])]
+
+
+def searxng(q, y0, y1, n, keys):
+    """Your own (or your institution's) SearXNG server - free, combines many search engines. JSON output must be on."""
+    base = (keys or {}).get("searxng_url", "").rstrip("/")
+    if not base:
+        raise RuntimeError("Set your SearXNG address in Integrations (e.g. http://localhost:8888).")
+    j = http.get_json(base + "/search", {"q": q, "format": "json"})
+    return [_web("Web (SearXNG)", x.get("title"), x.get("url"), x.get("content")) for x in (j or {}).get("results", [])[:n]]
+
+
+def brave(q, y0, y1, n, keys):
+    key = (keys or {}).get("brave_key", "")
+    if not key:
+        raise RuntimeError("Add a Brave Search API key in Integrations.")
+    j = http.get_json("https://api.search.brave.com/res/v1/web/search", {"q": q, "count": min(n, 20)},
+                      headers={"X-Subscription-Token": key, "Accept": "application/json"})
+    return [_web("Web (Brave)", x.get("title"), x.get("url"), x.get("description"))
+            for x in ((j or {}).get("web") or {}).get("results", [])]
+
+
+def serpapi(q, y0, y1, n, keys):
+    key = (keys or {}).get("serpapi_key", "")
+    if not key:
+        raise RuntimeError("Add a SerpAPI key in Integrations.")
+    j = http.get_json("https://serpapi.com/search.json", {"engine": "google", "q": q, "num": min(n, 100),
+                                                          "api_key": key})
+    return [_web("Web (Google via SerpAPI)", x.get("title"), x.get("link"), x.get("snippet"))
+            for x in (j or {}).get("organic_results", [])]
+
+
+FUNCS = {"Wikipedia": wikipedia, "Web (SearXNG)": searxng, "Web (Brave)": brave, "Web (Google via SerpAPI)": serpapi,
+         "OpenAlex": openalex, "PubMed": pubmed, "Europe PMC": europepmc, "Crossref": crossref,
          "Semantic Scholar": semanticscholar, "DOAJ": doaj}
 
 
@@ -168,7 +215,7 @@ def search(query, sources, y0, y1, per_source=10, keys=None, log=None):
                 log(f"{s}: {e}")
             continue
         for r in recs:
-            key = r["doi"] or re.sub(r"\W+", "", r["title"].lower())[:80]
+            key = r["doi"] or r.get("url") if r.get("web") else (r["doi"] or re.sub(r"\W+", "", r["title"].lower())[:80])
             if key and key not in seen:
                 seen.add(key)
                 out.append(r)

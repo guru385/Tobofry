@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QGr
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
                                QSplitter, QVBoxLayout, QWidget, QCheckBox)
 
+from .library import pick_file, pick_files
 from .. import config
 from ..core.extract import read_manuscript
 from ..services import prompts as P
@@ -175,7 +176,7 @@ class PromptLibraryPage(_Page):
         self.app.status("Manuscript Studio will use this prompt from now on.")
 
     def imp(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Import prompts", "", "Prompts (*.json *.md *.txt)")
+        f, _ = pick_file(self, "Import prompts", "", "Prompts (*.json *.md *.txt)")
         if not f:
             return
         p = Path(f)
@@ -290,7 +291,7 @@ class AssistantPage(_Page):
             lib.refresh()
 
     def add_files(self):
-        fs, _ = QFileDialog.getOpenFileNames(self, "Files for the AI", "",
+        fs, _ = pick_files(self, "Files for the AI", "",
                                              "Documents and data (*.docx *.pdf *.txt *.md *.csv *.xlsx *.tsv)")
         for f in fs:
             it = QListWidgetItem(Path(f).name)

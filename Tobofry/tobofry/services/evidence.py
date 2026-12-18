@@ -116,7 +116,7 @@ def _years(text):
 
 
 def keywords(sentence, n=6):
-    from .language import _speller
+    from .language import _speller1 as _speller
     s = NUM_CIT.sub(" ", AY_CIT.sub(" ", sentence))
     words = [w for w in re.findall(r"[A-Za-z][A-Za-z\-]{3,}", s) if w.lower() not in STOP]
     sp = _speller()

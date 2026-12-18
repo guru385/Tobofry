@@ -9,11 +9,12 @@ import webbrowser
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
+from PySide6.QtWidgets import (QSpinBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
                                QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout,
                                QWidget)
 
+from .library import pick_file, pick_files
 from .. import config
 from ..services import connectors as con, convert, integrity
 from .pages2 import Worker, _btn, _ok, _Page, _row, file_list_menu
@@ -316,6 +317,23 @@ class PlagiarismPage(_Page):
         self.pre_out = QTextBrowser()
         av.addWidget(self.pre_out, 1)
         tabs.addTab(a, "Built-in pre-check")
+        # --- free open-access check (online, no account)
+        oa = QWidget()
+        ov = QVBoxLayout(oa)
+        ov.addWidget(QLabel("Free, no account: distinctive sentences are searched as exact phrases in Europe PMC "
+                            "(open-access full texts), OpenAlex (abstracts) and Wikipedia; the documents found are "
+                            "compared with your whole manuscript. It does not cover paywalled articles, theses or the "
+                            "general web - use Turnitin/iThenticate or DrillBit (free for Indian universities through "
+                            "ShodhShuddhi) for the official report."))
+        self.oa_n = QSpinBox()
+        self.oa_n.setRange(5, 100)
+        self.oa_n.setValue(25)
+        self.boa = _btn("Run free open-access check", self.oacheck, True)
+        ov.addLayout(_row(QLabel("Sentences to search"), self.oa_n, self.boa))
+        self.oa_out = QTextBrowser()
+        self.oa_out.setOpenExternalLinks(True)
+        ov.addWidget(self.oa_out, 1)
+        tabs.addTab(oa, "Free open-access check (online)")
         # --- Turnitin
         b = QWidget()
         bf = QFormLayout(b)
@@ -370,9 +388,31 @@ class PlagiarismPage(_Page):
                 self.reports.addItem(it)
 
     def add_extra(self):
-        fs, _ = QFileDialog.getOpenFileNames(self, "Comparison files", "", "Documents (*.docx *.pdf *.txt)")
+        fs, _ = pick_files(self, "Comparison files", "", "Documents (*.docx *.pdf *.txt)")
         self.extra += fs
         self.app.status(f"{len(self.extra)} comparison files added.")
+
+    def oacheck(self):
+        p, path = self.need_project(), self.ver.currentData()
+        if not p or not self.need_version(path):
+            return
+        from ..services import oasim
+        n = self.oa_n.value()
+        self.oa_out.setHtml("<p>Searching open-access sources... (about a minute)</p>")
+        self._oaw = Worker(self, self._oa_done)
+        self._oaw.start(lambda: oasim.check(_ms_text(path), n))
+
+    def _oa_done(self, r):
+        h = [f"<h2>{r['overall']:.1f}% of 8-word phrases also found in open-access sources</h2>"
+             f"<p>{r['searched']} distinctive sentences searched; {len(r['sources'])} matching document(s).</p>"]
+        for s in r["sources"][:30]:
+            link = f" <a href='{_html_escape(s.get('url', ''))}'>open</a>" if s.get("url") else ""
+            h.append(f"<h3>{_html_escape(s['source'])}: {s['percent']:.1f}%{link}</h3><ul>")
+            h += [f"<li>{_html_escape(x)}</li>" for x in s["sentences"][:8]]
+            h.append("</ul>")
+        if not r["sources"]:
+            h.append("<p style='color:#070'>No matching phrases were found in open-access sources.</p>")
+        self.oa_out.setHtml("".join(h))
 
     def precheck(self):
         p, path = self.need_project(), self.ver.currentData()
@@ -471,7 +511,7 @@ class PlagiarismPage(_Page):
         self.app.status(f"File ready: {out.name} (folder opened). Upload it on the website.")
 
     def add_report(self, kind):
-        f, _ = QFileDialog.getOpenFileName(self, f"{kind} report", "", "Reports (*.pdf *.docx *.html *.htm)")
+        f, _ = pick_file(self, f"{kind} report", "", "Reports (*.pdf *.docx *.html *.htm)")
         if f and self.need_project():
             import shutil
             dst = self.folder("similarity") / f"{_dt.datetime.now():%Y%m%d}_{kind}_{Path(f).name}"
@@ -605,7 +645,16 @@ class ConnectorsPage(_Page):
         except Exception as e:
             QMessageBox.warning(self, "Tobofry", f"Could not add the file: {e}")
             return
-        cmp_ = con.compare_versions(old_file, new_file) if old_file else None
+        box.setHtml("<p>Added. Checking what changed...</p>")
+        self.app.refresh_all()
+
+        def done(cmp_):
+            self._import_report(cmp_, box, source, new_file, pid)
+        wk = Worker(self, done)
+        self._import_worker = wk
+        wk.start(lambda: con.compare_versions(old_file, new_file) if old_file else None)
+
+    def _import_report(self, cmp_, box, source, new_file, pid):
         h = [f"<h3>Added as a new version ({source})</h3>"]
         if cmp_:
             h.append(f"<p>Words: {cmp_['words_before']} → {cmp_['words_after']}</p>")
@@ -622,7 +671,6 @@ class ConnectorsPage(_Page):
                          "numbers or citation formats.</p>")
         box.setHtml("".join(h))
         self.app.db.audit("connector import", {"source": source, "file": str(new_file)}, pid, self.title)
-        self.app.refresh_all()
 
     # ---- AJE
     def aje_go(self):
@@ -640,7 +688,7 @@ class ConnectorsPage(_Page):
     def aje_back(self):
         if not self.need_project():
             return
-        f, _ = QFileDialog.getOpenFileName(self, "Edited file from AJE", "", "Word (*.docx)")
+        f, _ = pick_file(self, "Edited file from AJE", "", "Word (*.docx)")
         if f:
             self._import(f, getattr(self, "aje_from", None) or self.ver.currentData(), self.a_out, "AJE")
 
@@ -1068,7 +1116,7 @@ synonyms, antonyms, broader and narrower terms (WordNet).</li><li><b>Readability
         self._open(path, p)
 
     def open_file(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Document", "", "Documents (*.docx *.pdf *.txt)")
+        f, _ = pick_file(self, "Document", "", "Documents (*.docx *.pdf *.txt)")
         if f:
             proj = self.app.db.get_project(self.app.current_pid) if self.app.current_pid else None
             self._open(f, proj)

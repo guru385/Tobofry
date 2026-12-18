@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleS
                                QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTabWidget, QTableWidget,
                                QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
 
+from .library import pick_file, pick_files
 from .. import config
 from ..services import lab, lit, meta
 from ..store2 import Store2
@@ -205,7 +206,7 @@ class SystematicReviewPage(_Page):
         p = self.need_project()
         if not p:
             return
-        f, _ = QFileDialog.getOpenFileName(self, "Records file", "", "Records (*.ris *.txt *.bib *.nbib *.csv)")
+        f, _ = pick_file(self, "Records file", "", "Records (*.ris *.txt *.bib *.nbib *.csv)")
         if not f:
             return
         from ..services import refs
@@ -904,7 +905,7 @@ class PDFLibraryPage(_Page):
         return [it.data(Qt.ItemDataRole.UserRole)["id"] for it in self.docs.selectedItems()]
 
     def add(self):
-        fs, _ = QFileDialog.getOpenFileNames(self, "PDFs", "", "PDF (*.pdf)")
+        fs, _ = pick_files(self, "PDFs", "", "PDF (*.pdf)")
         self._add(fs)
 
     def add_folder(self):
@@ -1034,6 +1035,12 @@ class ComparePage(_Page):
         self.out = QTextBrowser()
         self.v.addWidget(self.out, 1)
         self.files = None
+        self.w = Worker(self, self._shown)
+        self.ws = Worker(self, open_path)
+
+    def _shown(self, html):
+        self.out.setHtml(html)
+        self.app.status("Comparison ready.")
 
     def refresh(self):
         self.fill_versions(self.a)
@@ -1047,8 +1054,8 @@ class ComparePage(_Page):
         return self.a.currentData(), self.b.currentData()
 
     def compare_files(self):
-        fa, _ = QFileDialog.getOpenFileName(self, "Older file", "", "Documents (*.docx *.pdf *.txt)")
-        fb, _ = QFileDialog.getOpenFileName(self, "Newer file", "", "Documents (*.docx *.pdf *.txt)") if fa else ("", "")
+        fa, _ = pick_file(self, "Older file", "", "Documents (*.docx *.pdf *.txt)")
+        fb, _ = pick_file(self, "Newer file", "", "Documents (*.docx *.pdf *.txt)") if fa else ("", "")
         if fa and fb:
             self.files = (fa, fb)
             self.compare()
@@ -1059,7 +1066,8 @@ class ComparePage(_Page):
         if not self.need(a and b, "Choose two versions (a project needs at least two uploads), or use 'Compare two "
                                   "files'.") or not self.need(a != b, "Choose two different versions."):
             return
-        self.out.setHtml(compare_html(a, b))
+        self.out.setHtml("<p>Comparing in the background...</p>")
+        self.w.start(lambda: compare_html(a, b))
 
     def save_docx(self):
         a, b = self._paths()
@@ -1068,8 +1076,12 @@ class ComparePage(_Page):
         from ..core.outputs import write_comparison_docx
         from ..ui.language_editor import read_paragraphs
         out = self.folder("documents") / f"{_dt.datetime.now():%Y%m%d_%H%M%S}_comparison_tracked.docx"
-        write_comparison_docx(read_paragraphs(a), read_paragraphs(b), out)
-        open_path(out)
+        self.app.status("Writing the tracked-changes comparison in the background...")
+
+        def job():
+            write_comparison_docx(read_paragraphs(a), read_paragraphs(b), out)
+            return out
+        self.ws.start(job)
 
 
 def compare_html(a, b):
@@ -1274,7 +1286,7 @@ class LabToolsPage(_Page):
                               + f"<p style='color:#999;font-size:8pt'>Entry fingerprint {r['hash']}</p>")
 
     def eln_attach(self):
-        fs, _ = QFileDialog.getOpenFileNames(self, "Attach files")
+        fs, _ = pick_files(self, "Attach files")
         import hashlib
         import shutil
         dest = self.folder("notebook") if self.app.current_pid else config.app_dir() / "notebook"
@@ -1514,7 +1526,7 @@ class LabToolsPage(_Page):
         return w
 
     def plate_load(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Plate file", "", "Data (*.csv *.txt *.tsv *.xlsx *.xls)")
+        f, _ = pick_file(self, "Plate file", "", "Data (*.csv *.txt *.tsv *.xlsx *.xls)")
         if not f:
             return
         try:
@@ -1585,7 +1597,7 @@ class LabToolsPage(_Page):
         return w
 
     def q_load(self):
-        f, _ = QFileDialog.getOpenFileName(self, "qPCR file", "", "Data (*.csv *.txt *.xlsx *.xls)")
+        f, _ = pick_file(self, "qPCR file", "", "Data (*.csv *.txt *.xlsx *.xls)")
         if not f:
             return
         try:
@@ -1670,7 +1682,7 @@ class LabToolsPage(_Page):
         if not lab.speech_installed(size):
             QMessageBox.information(self, "Tobofry", "Install the speech pack first (one-time download).")
             return
-        f, _ = QFileDialog.getOpenFileName(self, "Recording", "", "Audio (*.wav *.mp3 *.flac *.ogg)")
+        f, _ = pick_file(self, "Recording", "", "Audio (*.wav *.mp3 *.flac *.ogg)")
         if not f:
             return
         lang = self.sp_lang.currentText()

@@ -6,6 +6,7 @@ MODULES = [
     ("assistant", "AI Assistant & Commands", "Run any prompt or free command on your project files."),
     ("prompts", "Prompt Library", "All prompts and instructions: add, edit, delete, restore."),
     ("studio", "Manuscript Studio", "Verified revision with native Word tracked changes."),
+    ("workflow", "Revision Workflow", "One-step revision, colour-coded changes, approval and journal submission."),
     ("language", "Language Editor", "Offline grammar, spelling, paraphrasing and dictionary, line by line."),
     ("compare", "Version Comparison", "What changed between two manuscript versions, with tracked changes."),
     ("writing", "Writing & Submission Tools", "Submission pack, reviewer simulator, coach, titles, outreach."),

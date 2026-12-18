@@ -16,6 +16,11 @@ def icon(widget, name):
 
 
 def open_path(p):
+    try:
+        from .library import remember
+        remember(p)
+    except Exception:  # noqa: BLE001
+        pass
     p = str(p)
     if os.name == "nt":
         os.startfile(p)  # noqa

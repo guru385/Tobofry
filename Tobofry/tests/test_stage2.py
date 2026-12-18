@@ -199,7 +199,21 @@ def test_stage2_pages(env, monkeypatch):
     # comparison
     cp = w.pages["compare"]
     cp.refresh()
+    _msgs = []
+    from PySide6.QtWidgets import QMessageBox as _MB
+    _orig_warn = _MB.warning
+    _MB.warning = staticmethod(lambda *a, **k: _msgs.append(a[2] if len(a) > 2 else ""))
     cp.compare()
+    import time as _t
+    from PySide6.QtWidgets import QApplication as _QA
+    end = _t.time() + 30
+    while cp.w.busy() and _t.time() < end:
+        _QA.processEvents()
+        _t.sleep(0.01)
+    for _ in range(5):
+        _QA.processEvents()
+    _MB.warning = _orig_warn
+    assert not _msgs, _msgs
     assert "Changed" in cp.out.toPlainText() or "changed" in cp.out.toPlainText()
     # lab tools
     lt = w.pages["lab"]

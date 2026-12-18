@@ -75,6 +75,7 @@ def test_editor_window_review_and_save(env, monkeypatch):
     w = MainWindow(offline=True)
     ed = LanguageEditor(w, src, None)
     ed.run_check()
+    assert ed.wait_checked()
     assert ed.issues and ed.lines
     # approve the first suggestion on the current line, reject the next
     first = ed._current_issue
@@ -142,6 +143,7 @@ def test_languagetool_pack_merge(env, monkeypatch):
     ed = LanguageEditor(w, src, None)
     ed.use_lt.setChecked(True)
     ed.run_check()
+    assert ed.wait_checked()
     for _ in range(100):
         app.processEvents()
         if any(i.rule == "lt:THEIR_IS" for i in ed.issues):

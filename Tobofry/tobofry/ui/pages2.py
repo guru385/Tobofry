@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QCheckBox, QComboBox, 
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                                QPushButton, QSpinBox, QSplitter, QTextBrowser, QVBoxLayout, QWidget)
 
+from .library import pick_file, pick_files
 from .. import config
 from ..services import bio, collab, convert, editorial, figs, journals, lit, monitor, refs, stats, styles
 from .pages import _fill, _table
@@ -470,7 +471,7 @@ class ReferencesPage(_Page):
     def imp(self):
         if not self.need_project():
             return
-        f, _ = QFileDialog.getOpenFileName(self, "Import references", "", "References (*.ris *.bib *.txt)")
+        f, _ = pick_file(self, "Import references", "", "References (*.ris *.bib *.txt)")
         if not f:
             return
         text = Path(f).read_text(encoding="utf-8", errors="replace")
@@ -580,7 +581,7 @@ class DataLabPage(_Page):
         self.res, self.reasons = None, []
 
     def load(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Load data", "", "Data (*.csv *.tsv *.txt *.xlsx *.xls *.sav *.mat *.docx)")
+        f, _ = pick_file(self, "Load data", "", "Data (*.csv *.tsv *.txt *.xlsx *.xls *.sav *.mat *.docx)")
         if f:
             self.load_path(f)
 
@@ -698,7 +699,7 @@ class FiguresPage(_Page):
         self.hint.setText(f"Needs: {figs.KINDS[k][0]} — {figs.KINDS[k][1]}")
 
     def load(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Load data", "", "Data (*.csv *.tsv *.txt *.xlsx *.xls *.sav *.mat)")
+        f, _ = pick_file(self, "Load data", "", "Data (*.csv *.tsv *.txt *.xlsx *.xls *.sav *.mat)")
         if f:
             try:
                 self.set_df(stats.load_table(f), Path(f).name)
@@ -796,7 +797,7 @@ class EditorialPage(_Page):
         self.fill_versions(self.ver)
 
     def load_letter(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Reviewer letter", "", "Letters (*.docx *.pdf *.txt *.md)")
+        f, _ = pick_file(self, "Reviewer letter", "", "Letters (*.docx *.pdf *.txt *.md)")
         if f:
             self.letter.setPlainText(editorial.read_letter(f))
 
@@ -1253,7 +1254,7 @@ class CollabPage(_Page):
             self.app.status(f"Saved {p}")
 
     def imp(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Import project package", "", "Tobofry package (*.tobofry.zip *.zip)")
+        f, _ = pick_file(self, "Import project package", "", "Tobofry package (*.tobofry.zip *.zip)")
         if f:
             self._import(f)
 
@@ -1287,7 +1288,8 @@ class IntegrationsPage(_Page):
         self.keys = {}
         for name, label in (("zotero", "Zotero API key (write access)"), ("lens", "Lens.org patent API token"),
                             ("ncbi", "NCBI API key (optional, faster PubMed)"),
-                            ("s2", "Semantic Scholar API key (optional)")):
+                            ("s2", "Semantic Scholar API key (optional)"), ("brave", "Brave Search API key"),
+                            ("serpapi", "SerpAPI key (Google results)")):
             e = QLineEdit(config.get_api_key(c, name))
             e.setEchoMode(QLineEdit.EchoMode.Password)
             self.keys[name] = e
@@ -1296,6 +1298,14 @@ class IntegrationsPage(_Page):
         f.addRow("Lens.org token", self.keys["lens"])
         f.addRow("NCBI API key", self.keys["ncbi"])
         f.addRow("Semantic Scholar key", self.keys["s2"])
+        f.addRow(QLabel("<b>Web search without AI</b> - Wikipedia is free with no key. For the whole web: your own "
+                        "SearXNG server (free), or a Brave Search or SerpAPI key (paid services with small free "
+                        "allowances). Google's own Custom Search API no longer accepts new users."))
+        self.searx = QLineEdit(c.get("searxng_url", ""))
+        self.searx.setPlaceholderText("e.g. http://localhost:8888 (JSON output enabled)")
+        f.addRow("SearXNG address", self.searx)
+        f.addRow("Brave Search key", self.keys["brave"])
+        f.addRow("SerpAPI key", self.keys["serpapi"])
         f.addRow("", _btn("Save keys", self.save, True))
         self.v.addWidget(g)
         g2 = QGroupBox("Software")
@@ -1318,6 +1328,7 @@ class IntegrationsPage(_Page):
 
     def save(self):
         self.app.cfg["zotero_user"] = self.z_user.text().strip()
+        self.app.cfg["searxng_url"] = self.searx.text().strip()
         for name, e in self.keys.items():
             config.set_api_key(self.app.cfg, name, e.text().strip())
         config.save_config(self.app.cfg)
@@ -1346,7 +1357,7 @@ class IntegrationsPage(_Page):
             open_path(f)
 
     def run_script(self, kind):
-        f, _ = QFileDialog.getOpenFileName(self, f"{kind} script", "", "R (*.R *.r)" if kind == "R" else "Python (*.py)")
+        f, _ = pick_file(self, f"{kind} script", "", "R (*.R *.r)" if kind == "R" else "Python (*.py)")
         if not f:
             return
         exe = shutil.which("Rscript") if kind == "R" else (shutil.which("python") or shutil.which("py"))
@@ -1458,22 +1469,28 @@ class JournalPage(_Page):
         p = self.need_project()
         if not p:
             return
-        text = " ".join(x for x in (p.get("topic"), p.get("description")) if x)
+        text0 = " ".join(x for x in (p.get("topic"), p.get("description")) if x)
         ups = self.app.db.list_uploads(p["id"])
-        if ups:
-            try:
-                from ..core.extract import read_manuscript
-
-                ms = read_manuscript(ups[0]["stored_path"])
-                text = " ".join([text] + [x.text for x in ms.paras[:6] if x.text.strip()])
-            except Exception:
-                pass
-        if not text.strip():
+        if not text0.strip() and not ups:
             QMessageBox.information(self, "Tobofry", "Add a manuscript or a project topic first.")
             return
+        path = ups[0]["stored_path"] if ups else None
         oa = self.oa.isChecked()
         self.st.setText("Finding journals that publish similar work...")
-        self.w.start(lambda: journals.suggest_for_topic(text, oa_only=oa))
+
+        def job():
+            text = text0
+            if path:
+                try:
+                    from ..core.extract import read_manuscript
+                    ms = read_manuscript(path)
+                    text = " ".join([text] + [x.text for x in ms.paras[:6] if x.text.strip()])
+                except Exception:
+                    pass
+            if not text.strip():
+                raise RuntimeError("Add a manuscript or a project topic first.")
+            return journals.suggest_for_topic(text, oa_only=oa)
+        self.w.start(job)
 
     def _done(self, rows):
         self.rows = rows

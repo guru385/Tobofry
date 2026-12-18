@@ -6,7 +6,7 @@ import datetime as _dt
 import re
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
@@ -70,6 +70,36 @@ def save_clean(out, current, title=""):
     for t in current:
         doc.add_paragraph(t)
     doc.save(str(out))
+
+
+class _BgSig(QObject):
+    done = Signal(object)
+    failed = Signal(str)
+
+
+def _bg(owner, fn, on_done, on_fail=None):
+    """Run fn() in a background thread and deliver the result on the GUI thread (never blocks the window)."""
+    import threading
+    sig = _BgSig(owner)
+    sig.done.connect(on_done)
+    if on_fail:
+        sig.failed.connect(on_fail)
+
+    def run():
+        try:
+            r = fn()
+        except Exception as e:  # noqa: BLE001
+            try:
+                sig.failed.emit(str(e) or e.__class__.__name__)
+            except RuntimeError:
+                pass
+            return
+        try:
+            sig.done.emit(r)
+        except RuntimeError:
+            pass          # window closed meanwhile
+    threading.Thread(target=run, daemon=True).start()
+    return sig
 
 
 class LanguageEditor(QMainWindow):
@@ -618,7 +648,11 @@ class LanguageEditor(QMainWindow):
             return
         changed = [i for i, (a, b) in enumerate(zip(self.current, blocks)) if a != b]
         for i in changed:
-            self.log.append((i + 1, self.current[i], blocks[i], "Edited by hand"))
+            last = self.log[-1] if self.log else None
+            if last and last[0] == i + 1 and last[3] == "Edited by hand":
+                self.log[-1] = (i + 1, last[1], blocks[i], "Edited by hand")   # one entry per editing burst
+            else:
+                self.log.append((i + 1, self.current[i], blocks[i], "Edited by hand"))
             self.current[i] = blocks[i]
         if changed:
             self.dirty = True
@@ -644,7 +678,8 @@ class LanguageEditor(QMainWindow):
             self.para_src.setPlainText(sel.replace("\u2029", " "))
 
     def _block_offset(self, para):
-        return sum(len(t) + 1 for t in self.current[:para])
+        blk = self.doc.document().findBlockByNumber(para)
+        return blk.position() if blk.isValid() else sum(len(t) + 1 for t in self.current[:para])
 
     def _highlight(self):
         sels = []
@@ -688,20 +723,56 @@ class LanguageEditor(QMainWindow):
         return L.Checker(self.user_words, variety=var)
 
     def run_check(self):
-        self.statusBar().showMessage("Checking... (the first check loads the dictionary, a few seconds)")
+        """Check the whole manuscript in the background; the window stays usable."""
+        self._gen = getattr(self, "_gen", 0) + 1
+        gen, snapshot, ck = self._gen, list(self.current), self._checker()
+        self.statusBar().showMessage("Checking in the background... you can keep reading and editing.")
+        self._busy(True)
+
+        def done(iss):
+            self._busy(False)
+            if gen != self._gen:
+                return                       # a newer check was started
+            if snapshot != self.current:     # edited meanwhile: keep results for unchanged paragraphs, recheck the rest
+                changed = {i for i, (a, b) in enumerate(zip(snapshot, self.current)) if a != b}
+                iss = [i for i in iss if i.para not in changed]
+                QTimer.singleShot(0, lambda: self._recheck(sorted(changed)))
+            self.issues = [i for i in iss if (i.para, self.current[i.para][i.start:i.end], i.rule) not in self.rejected]
+            self._index_lines()
+            self._refresh_all()
+            self._goto_line(0)
+            n = sum(1 for i in self.issues if self.cat_boxes[i.category].isChecked())
+            self.statusBar().showMessage(f"{n} suggestions found. Review them line by line, or in 'All suggestions'.", 8000)
+            self._run_lt()
+
+        _bg(self, lambda: ck.check(snapshot), done, self._bg_failed)
+
+    def wait_checked(self, timeout=60):
+        """Process events until background checks finish (for scripts and tests)."""
+        import time
         from PySide6.QtWidgets import QApplication
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            iss = self._checker().check(self.current)
-        finally:
-            QApplication.restoreOverrideCursor()
-        self.issues = [i for i in iss if (i.para, self.current[i.para][i.start:i.end], i.rule) not in self.rejected]
-        self._index_lines()
-        self._refresh_all()
-        self._goto_line(0)
-        n = sum(1 for i in self.issues if self.cat_boxes[i.category].isChecked())
-        self.statusBar().showMessage(f"{n} suggestions found. Review them line by line, or in 'All suggestions'.", 8000)
-        self._run_lt()
+        end = time.time() + timeout
+        while time.time() < end:
+            QApplication.processEvents()
+            if not getattr(self, "_running", 0):
+                return True
+            time.sleep(0.01)
+        return False
+
+    def _bg_failed(self, msg):
+        self._busy(False)
+        self.statusBar().showMessage("The check stopped: " + msg, 10000)
+
+    def _busy(self, on):
+        self._running = max(0, getattr(self, "_running", 0) + (1 if on else -1))
+        on = self._running > 0
+        if not hasattr(self, "_spin"):
+            from PySide6.QtWidgets import QProgressBar
+            self._spin = QProgressBar()
+            self._spin.setRange(0, 0)
+            self._spin.setMaximumWidth(140)
+            self.statusBar().addPermanentWidget(self._spin)
+        self._spin.setVisible(bool(on))
 
     # ------------------------------------------------------------------ LanguageTool offline pack
     def _lt_toggled(self, on):
@@ -792,14 +863,25 @@ class LanguageEditor(QMainWindow):
         if not paras:
             return
         ck = self._checker()
-        sub = [self.current[i] if i in paras else "" for i in range(len(self.current))]
-        new = [i for i in ck.check(sub) if i.para in paras and
-               (i.para, self.current[i.para][i.start:i.end], i.rule) not in self.rejected]
-        self.issues = [i for i in self.issues if i.para not in paras] + new
-        self.issues.sort(key=lambda i: (i.para, i.start))
-        self._index_lines()
-        self._refresh_all(keep_line=True)
-        self._run_lt(paras)
+        paras = set(paras)
+        snapshot = list(self.current)
+        sub = [snapshot[i] if i in paras else "" for i in range(len(snapshot))]
+
+        self._busy(True)
+
+        def done(found):
+            self._busy(False)
+            if any(snapshot[i] != self.current[i] for i in paras if i < len(self.current)):
+                return       # still typing: the next timer run checks again
+            new = [i for i in found if i.para in paras and
+                   (i.para, self.current[i.para][i.start:i.end], i.rule) not in self.rejected]
+            self.issues = [i for i in self.issues if i.para not in paras] + new
+            self.issues.sort(key=lambda i: (i.para, i.start))
+            self._index_lines()
+            self._refresh_all(keep_line=True)
+            self._run_lt(sorted(paras))
+
+        _bg(self, lambda: ck.check(sub), done, self._bg_failed)
 
     def _index_lines(self):
         self.lines = []
@@ -813,7 +895,13 @@ class LanguageEditor(QMainWindow):
 
     def _line_issues(self, k):
         pi, s, e = self.lines[k]
-        return [i for i in self.issues if i.para == pi and s <= i.start < e and self._visible(i)]
+        by = getattr(self, "_by_para", None)
+        if by is None or getattr(self, "_by_para_src", None) is not self.issues or len(self.issues) != self._by_para_n:
+            by = {}
+            for i in self.issues:
+                by.setdefault(i.para, []).append(i)
+            self._by_para, self._by_para_src, self._by_para_n = by, self.issues, len(self.issues)
+        return [i for i in by.get(pi, ()) if s <= i.start < e and self._visible(i)]
 
     def _cats_changed(self):
         self.app.cfg["lang_categories"] = [c for c, b in self.cat_boxes.items() if b.isChecked()]
@@ -1027,6 +1115,7 @@ class LanguageEditor(QMainWindow):
         rows = [i for i in self.issues if self.cat_boxes[i.category].isChecked()]
         self._table_rows = rows
         t = self.table
+        t.setUpdatesEnabled(False)
         t.setRowCount(len(rows))
         for r, it in enumerate(rows):
             frag = self.current[it.para][it.start:it.end] if it.status == "open" else it.chosen
@@ -1038,7 +1127,12 @@ class LanguageEditor(QMainWindow):
                 if c == 1:
                     x.setForeground(QColor(CAT_COLOURS.get(it.category)))
                 t.setItem(r, c, x)
-        t.resizeColumnsToContents()
+        if not getattr(self, "_table_sized", False) and rows:
+            t.resizeColumnsToContents()
+            for c in range(t.columnCount()):
+                t.setColumnWidth(c, min(t.columnWidth(c), 320))
+            self._table_sized = True
+        t.setUpdatesEnabled(True)
 
     def _table_jump(self, row, col):
         it = self._table_rows[row]
