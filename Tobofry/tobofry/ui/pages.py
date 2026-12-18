@@ -733,6 +733,17 @@ class SettingsPage(QWidget):
         af.addRow("Model", self.model)
         af.addRow("API key", self.key)
         af.addRow("Temperature", self.temp)
+        self.pace = QDoubleSpinBox()
+        self.pace.setRange(-1, 120)
+        self.pace.setSingleStep(1)
+        self.pace.setDecimals(1)
+        self.pace.setSpecialValueText("Auto")
+        self.pace.setSuffix(" s")
+        self.pace.setValue(float(cfg.get("ai_min_interval", -1)))
+        self.pace.setToolTip("Free AI plans allow only a few requests per minute. Auto: Gemini 4.5 s (6.5 s for 'pro' "
+                             "models), OpenRouter free models 4 s, Groq 2.5 s, others no pause. If you see HTTP 429, "
+                             "set a longer pause.")
+        af.addRow("Pause between AI requests", self.pace)
         lm = QPushButton("List models")
         lm.setToolTip("Ask the provider which models your key can use, and pick one")
         lm.clicked.connect(self._list_models)
@@ -887,7 +898,8 @@ class SettingsPage(QWidget):
     def collect(self):
         c = self.app.cfg
         c.update(provider=self.provider.currentText(), base_url=self.base.text().strip(), model=self.model.text().strip(),
-                 temperature=self.temp.value(), contact_email=self.email.text().strip(), max_new_refs=self.maxrefs.value(),
+                 temperature=self.temp.value(), ai_min_interval=self.pace.value(),
+                 contact_email=self.email.text().strip(), max_new_refs=self.maxrefs.value(),
                  context_chars=self.ctx.value(),
                  protect_field_paragraphs=self.protect.isChecked(), theme=self.theme.currentText(),
                  projects_root=self.root.text().strip() or c["projects_root"], update_repo=self.repo.text().strip(),

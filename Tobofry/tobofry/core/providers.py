@@ -15,7 +15,7 @@ import requests
 PRESETS = {
     "OpenAI": {"type": "openai", "base_url": "https://api.openai.com/v1", "model": "", "key": True},
     "Google Gemini": {"type": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-                      "model": "gemini-2.5-pro", "key": True},
+                      "model": "gemini-2.5-flash", "key": True},
     "OpenRouter": {"type": "openai", "base_url": "https://openrouter.ai/api/v1", "model": "openai/gpt-4.1", "key": True},
     "DeepSeek": {"type": "openai", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "key": True},
     "Groq": {"type": "openai", "base_url": "https://api.groq.com/openai/v1", "model": "llama-3.3-70b-versatile", "key": True},
@@ -43,10 +43,22 @@ class NoAIClient:
         return "OK - running without AI (checks only)"
 
 
-def make_llm(provider, base_url, model, api_key="", temperature=0.2, max_tokens=8192, log=None):
+def make_llm(provider, base_url, model, api_key="", temperature=0.2, max_tokens=8192, log=None, min_interval=-1):
     if PRESETS.get(provider, {}).get("type") == "none":
         return NoAIClient()
-    return LLMClient(provider, base_url, model, api_key, temperature, max_tokens, log=log)
+    return LLMClient(provider, base_url, model, api_key, temperature, max_tokens, log=log, min_interval=min_interval)
+
+
+def auto_interval(provider, model):
+    """Seconds between requests when the user chose 'Auto': free tiers allow only a few requests a minute."""
+    m = (model or "").lower()
+    if provider == "Google Gemini":
+        return 6.5 if "pro" in m else 4.5
+    if provider == "OpenRouter" and m.endswith(":free"):
+        return 4.0
+    if provider == "Groq":
+        return 2.5
+    return 0.0
 
 
 def list_models(provider, base_url, api_key, timeout=30) -> list[str]:
@@ -87,6 +99,12 @@ def friendly_error(provider, base_url, err) -> str:
     if "model" in t.lower() and ("404" in t or "not found" in t.lower() or "does not exist" in t.lower()):
         return (f"{provider} does not recognise the model name set in Settings. Open Settings & Security, click "
                 "'List models', pick one, then Save settings.\n\nDetails: " + t[:300])
+    if isinstance(err, RateLimited):
+        return err.advice(provider)
+    if "429" in t:
+        return (f"{provider} says too many requests (HTTP 429) and kept refusing after several waits. This is the AI "
+                "service's limit for your API key - not your internet or network.\n\nTry again in a few minutes, set a "
+                "longer 'Pause between AI requests' in Settings, or choose a model with a bigger allowance.")
     if "timed out" in t.lower() or "Timeout" in t:
         return f"{provider} did not answer in time. Check the internet connection and try again.\n\nDetails: {t[:300]}"
     return f"Provider request failed: {t}"
@@ -96,9 +114,65 @@ class ProviderError(Exception):
     pass
 
 
+class RateLimited(ProviderError):
+    """The provider refused because of a usage limit. kind: no_credit | daily | minute."""
+
+    def __init__(self, kind, detail="", wait=0, provider="The AI provider"):
+        super().__init__(f"{kind}: {detail[:200]}")
+        self.kind, self.detail, self.wait, self.provider = kind, detail, wait, provider
+
+    def __str__(self):
+        return self.advice(self.provider)
+
+    def advice(self, provider):
+        if self.kind == "no_credit":
+            return (f"{provider} refused: your account has no credit or the plan does not include the API (HTTP 429, "
+                    "'insufficient quota'). This is not a network problem.\n\nAdd credit or a payment method on the "
+                    "provider's billing page (OpenAI: platform.openai.com > Billing), or switch to Google Gemini with a "
+                    "free key (aistudio.google.com) in Settings, or choose 'No AI (checks only)'.")
+        if self.kind == "daily":
+            return (f"{provider}: the daily free allowance for this API key is used up (HTTP 429). It resets the next "
+                    "day; changing network or place does not reset it.\n\nWhat you can do now: choose a model with its "
+                    "own, larger allowance in Settings > List models (for Gemini: gemini-2.5-flash or "
+                    "gemini-2.5-flash-lite instead of a 'pro' model), turn on billing with the provider, or continue "
+                    "with 'No AI (checks only)'. The work done so far is kept.")
+        return (f"{provider} is limiting how many requests per minute this key may send (HTTP 429). Tobofry waited and "
+                "retried but the limit continued.\n\nIncrease 'Pause between AI requests' in Settings (e.g. 8 seconds) "
+                "or use a model with a higher limit. The work done so far is kept.")
+
+
+def _classify_429(r):
+    """What kind of limit, and how long the provider asks us to wait."""
+    body = (r.text or "")[:4000]
+    low = body.lower()
+    wait = 0.0
+    ra = r.headers.get("retry-after") or r.headers.get("Retry-After")
+    if ra:
+        try:
+            wait = float(ra)
+        except ValueError:
+            wait = 0.0
+    import re as _re
+    m = _re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body)
+    if m:
+        wait = max(wait, float(m.group(1)))
+    m = _re.search(r"try again in (\d+(?:\.\d+)?)\s*(ms|s)", low)
+    if m:
+        wait = max(wait, float(m.group(1)) / (1000 if m.group(2) == "ms" else 1))
+    if "insufficient_quota" in low or "check your plan and billing" in low or "credit balance is too low" in low \
+            or "requires more credits" in low:
+        return "no_credit", body, wait
+    if _re.search(r"per ?day|perday|daily|requests per day|rpd", low) and "minute" not in low:
+        return "daily", body, wait
+    return "minute", body, wait
+
+
 class LLMClient:
+    _last_call = {}
+    _gate = __import__("threading").Lock()
+
     def __init__(self, provider: str, base_url: str, model: str, api_key: str = "",
-                 temperature: float = 0.2, max_tokens: int = 8192, timeout: int = 600, log=None):
+                 temperature: float = 0.2, max_tokens: int = 8192, timeout: int = 600, log=None, min_interval=-1):
         preset = PRESETS.get(provider, PRESETS["Custom (OpenAI-compatible)"])
         self.kind = preset["type"]
         self.provider = provider
@@ -110,6 +184,8 @@ class LLMClient:
         self.timeout = timeout
         self.log = log or (lambda *_: None)
         self._drop: set[str] = set()  # parameters this endpoint rejected
+        self.min_interval = auto_interval(provider, self.model) if (min_interval is None or min_interval < 0) \
+            else float(min_interval)
         if not self.base_url or not self.model:
             raise ProviderError("Choose a model: open Settings & Security, click 'List models', pick one and "
                                 "Save settings.")
@@ -118,15 +194,44 @@ class LLMClient:
         return f"{self.provider} / {self.model}"
 
     # ------------------------------------------------------------------
+    def _pace(self):
+        """Keep a gap between requests to the same provider (free tiers allow only a few per minute)."""
+        if self.min_interval <= 0:
+            return
+        key = (self.provider, self.api_key[-6:] if self.api_key else "")
+        with LLMClient._gate:
+            last = LLMClient._last_call.get(key, 0.0)
+            gap = last + self.min_interval - time.time()
+            LLMClient._last_call[key] = max(time.time(), last + self.min_interval)
+        if gap > 0:
+            time.sleep(gap)
+
     def chat(self, system: str, user: str, json_mode: bool = True) -> str:
         last_err = None
-        for attempt in range(6):
+        limited = 0
+        for attempt in range(8):
             try:
+                self._pace()
                 if self.kind == "anthropic":
                     return self._anthropic(system, user, json_mode)
                 return self._openai(system, user, json_mode)
+            except RateLimited as e:
+                e.provider = self.provider
+                if e.kind != "minute":
+                    raise                                   # no credit / daily allowance: waiting will not help
+                last_err = e
+                limited += 1
+                if limited > 5:
+                    raise
+                self.min_interval = max(self.min_interval * 1.5, 3.0)   # slow down from now on
+                wait = min(90, max(e.wait, 10 * limited))
+                self.log(f"  {self.provider} asks to slow down (HTTP 429); waiting {wait:.0f}s, then continuing more "
+                         f"slowly ({self.min_interval:.0f}s between requests)")
+                time.sleep(wait)
             except _Retry as e:
                 last_err = e
+                if attempt >= 5:
+                    break
                 wait = min(60, 4 * (2 ** attempt))
                 self.log(f"  provider busy/temporary error ({e}); retrying in {wait}s")
                 time.sleep(wait)
@@ -143,7 +248,10 @@ class LLMClient:
             r = requests.post(url, headers=headers, json=payload, timeout=self.timeout)
         except requests.RequestException as e:
             raise _Retry(str(e)) from e
-        if r.status_code in (408, 409, 425, 429, 500, 502, 503, 504, 529):
+        if r.status_code == 429:
+            kind, body, wait = _classify_429(r)
+            raise RateLimited(kind, body, wait)
+        if r.status_code in (408, 409, 425, 500, 502, 503, 504, 529):
             raise _Retry(f"HTTP {r.status_code}")
         if r.status_code == 400:
             body = r.text.lower()

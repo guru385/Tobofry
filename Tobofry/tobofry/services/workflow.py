@@ -223,6 +223,7 @@ class Workflow:
             except Cancelled:
                 raise
             except Exception as e:  # noqa: BLE001 - one failed step must not lose the others
+                self._ai_check(e)
                 self.log(f"{STEP_NAMES[step]}: stopped with an error ({e}). The other steps continue.")
                 self.emit("step", step=step, name=STEP_NAMES[step], status="failed", error=str(e))
             if step in ("word", "sentence", "content", "literature", "guideline", "references") and \
@@ -234,6 +235,16 @@ class Workflow:
         self.emit("progress", fraction=1.0, message="Done - waiting for your approval")
         self.emit("finished", folder=str(self.out))
         return self.out
+
+    def _ai_check(self, e):
+        """After a 'no credit' or 'daily allowance used up' refusal, the rest runs without AI (offline rules)."""
+        from ..core.providers import RateLimited
+        if isinstance(e, RateLimited) and e.kind in ("no_credit", "daily") and self.client is not None:
+            self.client = None
+            self.ai_note = str(e)
+            self.log("AI limit reached - the remaining steps run without AI (offline rules), nothing done so far is "
+                     "lost. " + str(e).split("\n")[0])
+            self.emit("ai_limit", message=str(e))
 
     # ------------------------------------------------------------------ 1. word level
     def step_word(self):
@@ -351,7 +362,10 @@ class Workflow:
             try:
                 data = chat_json(self.client, system, user, log=self.log) or {}
             except Exception as e:  # noqa: BLE001
-                self.log(f"Sentence level: AI part {gi} failed ({e}); skipped.")
+                self._ai_check(e)
+                self.log(f"Sentence level: AI part {gi} failed ({str(e).splitlines()[0]}); skipped.")
+                if self.client is None:
+                    break
                 continue
             per_slot = {}
             for ed in data.get("edits", []) or []:
@@ -400,6 +414,9 @@ class Workflow:
                       progress=lambda f, m="": self.emit("substep", message=m, fraction=f), cancel=self.cancel,
                       offline=http.OFFLINE)
         out = pl.run(src, self.out / "content_revision_reports")
+        if getattr(pl, "ai_limit", None):
+            from ..core.providers import RateLimited
+            self._ai_check(RateLimited("daily" if "daily" in pl.ai_limit else "no_credit", pl.ai_limit))
         src.unlink(missing_ok=True)
         run = json.loads((out / "run.json").read_text(encoding="utf-8"))
         live = self.tracker.live()
@@ -459,7 +476,8 @@ class Workflow:
                 try:
                     sugg = EV.ai_suggestions(self.client, c, cands, log=self.log)
                 except Exception as e:  # noqa: BLE001
-                    self.log(f"AI judgement failed for statement {k} ({e}); using rules.")
+                    self._ai_check(e)
+                    self.log(f"AI judgement failed for statement {k} ({str(e).splitlines()[0]}); using rules.")
             if not sugg:
                 sugg = EV.rule_suggestions(c, cands)
             for g in sugg:
@@ -504,7 +522,8 @@ class Workflow:
                 'Return {"text": "..."}')
         try:
             data = chat_json(self.client, "You are a careful scientific writer. JSON only.", user, log=self.log) or {}
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            self._ai_check(e)
             return ""
         t = (data.get("text") or "").strip()
         if not t or not re.search(r"\[C\d\]", t):

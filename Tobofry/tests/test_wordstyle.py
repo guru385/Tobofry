@@ -131,3 +131,57 @@ def test_backstage_open_and_export(env, monkeypatch, tmp_path):
     assert out2.exists()
     bs.refresh()
     assert bs.t.rowCount() >= 1
+
+
+# ---------------------------------------------------------------- AI usage limits (HTTP 429)
+class _Resp:
+    def __init__(self, code, text="", headers=None, data=None):
+        self.status_code, self.text, self.headers, self._d = code, text, headers or {}, data
+
+    def json(self):
+        return self._d
+
+
+def test_rate_limit_handling(monkeypatch):
+    from tobofry.core import providers as P
+    monkeypatch.setattr(P.time, "sleep", lambda s: None)
+    ok = _Resp(200, data={"choices": [{"message": {"content": "{\"a\": 1}"}}]})
+    seq = [_Resp(429, '{"error":{"details":[{"retryDelay":"7s"}],"message":"per minute"}}'), ok]
+    monkeypatch.setattr(P.requests, "post", lambda *a, **k: seq.pop(0))
+    c = P.LLMClient("Google Gemini", "", "gemini-2.5-flash", "k")
+    assert c.min_interval == 4.5
+    assert c.chat("s", "u") == '{"a": 1}' and c.min_interval >= 6.75      # waited, then slowed down
+    # daily allowance: no endless retries, clear advice
+    monkeypatch.setattr(P.requests, "post", lambda *a, **k: _Resp(
+        429, '{"error":{"message":"Quota exceeded for metric generate_content_free_tier_requests, limit: per day"}}'))
+    with pytest.raises(P.RateLimited) as e:
+        P.LLMClient("Google Gemini", "", "gemini-2.5-pro", "k").chat("s", "u")
+    assert e.value.kind == "daily" and "resets the next day" in str(e.value) and "network" in str(e.value)
+    # OpenAI account without credit
+    monkeypatch.setattr(P.requests, "post", lambda *a, **k: _Resp(
+        429, '{"error":{"code":"insufficient_quota","message":"You exceeded your current quota, please check your plan '
+             'and billing details."}}'))
+    with pytest.raises(P.RateLimited) as e:
+        P.LLMClient("OpenAI", "", "gpt-4.1-mini", "k").chat("s", "u")
+    assert e.value.kind == "no_credit" and "Billing" in str(e.value)
+    assert P.PRESETS["Google Gemini"]["model"] == "gemini-2.5-flash"
+
+
+def test_workflow_continues_after_ai_limit(tmp_path):
+    from tobofry.core.providers import RateLimited
+
+    class Limited:
+        provider, model = "Google Gemini", "x"
+
+        def describe(self):
+            return "Gemini"
+
+        def chat(self, *a, **k):
+            raise RateLimited("daily", "per day", provider="Google Gemini")
+    src = make_ms(tmp_path / "m.docx")
+    evs = []
+    wf = W.Workflow(src, tmp_path / "wf", {"search_recent": False, "verify_references": False}, client=Limited(),
+                    events=evs.append, prompt="Revise.")
+    out = wf.run()
+    assert wf.client is None and any(e["kind"] == "ai_limit" for e in evs)
+    assert (out / "workflow.json").exists() and wf.tracker.counts().get("spelling")      # offline steps still ran

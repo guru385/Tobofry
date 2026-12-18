@@ -175,10 +175,22 @@ class Pipeline:
         edits, changelog, claims, unresolved, comments = {}, [], [], [], {}
         chunks = self._chunks(body_paras, int(self.cfg.get("chunk_chars", 7000)))
         para_by_idx = {p.idx: p for p in ms.paras}
+        from .providers import RateLimited
+        self.ai_limit = None
         for ci, chunk in enumerate(chunks, 1):
             self.progress(0.35 + 0.45 * (ci - 1) / max(1, len(chunks)), f"Revising part {ci}/{len(chunks)}")
             self.log(f"Revising part {ci}/{len(chunks)} ({len(chunk)} paragraphs)")
-            res = self._ask(self._revise_msg(analysis, chunk, refs, lit, prev))
+            try:
+                res = self._ask(self._revise_msg(analysis, chunk, refs, lit, prev))
+            except RateLimited as e:
+                self.ai_limit = str(e)
+                self.log(f"AI limit reached at part {ci} of {len(chunks)}: the parts revised so far are kept and the "
+                         "reports are still written.")
+                unresolved.append({"location": f"Parts {ci}-{len(chunks)} of the manuscript",
+                                   "issue": "Not revised: the AI provider's usage limit was reached (HTTP 429).",
+                                   "action": "Run the revision again later, or with another model, for these parts.",
+                                   "source": "AI provider"})
+                break
             ids = {p.idx for p in chunk}
             for e in res.get("edits", []) or []:
                 self._handle_edit(e, ids, para_by_idx, lit_by_id, refs, edits, changelog, unresolved, comments)
@@ -204,7 +216,9 @@ class Pipeline:
 
         # 8. global consistency / figures / tables
         self.progress(0.82, "Checking consistency, figures and tables")
-        glob = self._global(ms, analysis, prev)
+        glob = self._global(ms, analysis, prev) if not self.ai_limit else {
+            k: [] for k in ("consistency", "methods_stats", "figures_tables", "suggested_new_figures_tables",
+                            "research_gaps", "previous_issues_status")}
         figtab_code = self._figtab_code_checks(ms)
 
         # 9. reference-related unresolved items

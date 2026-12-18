@@ -753,7 +753,8 @@ class MainWindow(QMainWindow):
         if PRESETS.get(c["provider"], {}).get("key", True) and not key:
             raise RuntimeError("No API key set for " + c["provider"] + ". Enter it in Settings & Security, or choose "
                                "'No AI (checks only)' to run the reference, citation and word-count checks without AI.")
-        return make_llm(c["provider"], c["base_url"], c["model"], key, c["temperature"], c.get("max_output_tokens", 8192))
+        return make_llm(c["provider"], c["base_url"], c["model"], key, c["temperature"], c.get("max_output_tokens", 8192),
+                        min_interval=c.get("ai_min_interval", -1))
 
     # ------------------------------------------------------------------ window mode
     def toggle_fullscreen(self):

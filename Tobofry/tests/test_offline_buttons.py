@@ -40,7 +40,8 @@ def test_journal_style_offline():
 def _click_all(w, seen):
     from PySide6.QtWidgets import QApplication
     errors, clicked = [], 0
-    skip = {"Check for updates now", "Install", "Exit", "Delete project", "Restart"}
+    skip = {"Check for updates now", "Install", "Exit", "Delete project", "Restart", "Print...", "Edit in Word",
+            "Start the workflow", "Start revision", "Live monitor", "Open live monitor"}
     for key, page in w.pages.items():
         if page is None:
             continue
@@ -68,7 +69,7 @@ def test_every_button_responds(env, monkeypatch, with_project):
     from test_app import make_docx  # noqa: F401
     from test_services import AI
     from PySide6.QtWidgets import QDialog, QMenu
-    from tobofry.ui import pages, pages2, pages3
+    from tobofry.ui import pages, pages2, pages3, pages4, pages5, pages6, submission, widgets, wordshell
     from tobofry.ui.main_window import MainWindow
 
     seen = []
@@ -86,7 +87,10 @@ def test_every_button_responds(env, monkeypatch, with_project):
     monkeypatch.setattr(QInputDialog, "getInt", lambda *a, **k: (0, False))
     monkeypatch.setattr(QDialog, "exec", lambda self: 0)
     monkeypatch.setattr(QMenu, "exec", lambda self, *a, **k: None)
-    for mod in (pages, pages2, pages3):
+    from PySide6.QtPrintSupport import QPrintDialog
+    monkeypatch.setattr(QPrintDialog, "exec", lambda self: 0)
+    monkeypatch.setattr(widgets.os, "startfile", lambda *a, **k: None, raising=False)
+    for mod in (pages, pages2, pages3, pages4, pages5, pages6, submission, wordshell, widgets):
         if hasattr(mod, "open_path"):
             monkeypatch.setattr(mod, "open_path", lambda *a: None)
     app = QApplication.instance() or QApplication([])
