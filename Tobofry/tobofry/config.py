@@ -31,7 +31,7 @@ def resource_path(rel: str) -> Path:
 DEFAULTS = {
     "provider": "OpenAI",
     "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4.1",
+    "model": "",
     "temperature": 0.2,
     "max_output_tokens": 8192,
     "contact_email": "",

@@ -35,4 +35,8 @@ def main():
         w.showMaximized()
     else:
         w.show()
+    files = [a for a in sys.argv[1:] if not a.startswith("-") and a.lower().endswith((".docx", ".pdf", ".txt"))]
+    if files:   # "Open with Tobofry" from Windows Explorer
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(800, lambda: w.add_files(files))
     sys.exit(app.exec())

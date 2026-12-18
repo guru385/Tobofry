@@ -732,6 +732,10 @@ class SettingsPage(QWidget):
         af.addRow("Model", self.model)
         af.addRow("API key", self.key)
         af.addRow("Temperature", self.temp)
+        lm = QPushButton("List models")
+        lm.setToolTip("Ask the provider which models your key can use, and pick one")
+        lm.clicked.connect(self._list_models)
+        af.addRow("", lm)
         tb = QPushButton("Test connection")
         tb.clicked.connect(self._test)
         af.addRow("", tb)
@@ -913,8 +917,36 @@ class SettingsPage(QWidget):
         except Exception as e:
             QMessageBox.warning(self, "Tobofry", str(e))
             return
-        self._bg(lambda: client.test(), lambda r: QMessageBox.information(
-            self, "Tobofry", f"Connection OK. {client.describe()} replied: {r[:80]}"), "Testing the AI provider...")
+        def ok(r):
+            if QMessageBox.question(self, "Tobofry", f"Connection OK. {client.describe()} replied: {r[:80]}\n\n"
+                                    "Save these settings now so Tobofry uses this provider next time?") == \
+                    QMessageBox.StandardButton.Yes:
+                self.save()
+        self._bg(lambda: client.test(), ok, "Testing the AI provider...")
+
+    def _list_models(self):
+        from PySide6.QtWidgets import QInputDialog
+        from ..core.providers import list_models
+        prov, base, key = self.provider.currentText(), self.base.text().strip(), self.key.text().strip()
+        if PRESETS.get(prov, {}).get("type") == "none":
+            QMessageBox.information(self, "Tobofry", "'No AI' does not use a model.")
+            return
+        if PRESETS.get(prov, {}).get("key", True) and not key:
+            QMessageBox.information(self, "Tobofry", "Paste the API key first.")
+            return
+
+        def pick(names):
+            if not names:
+                QMessageBox.information(self, "Tobofry", "The provider returned no models. Type the model name from "
+                                                         "the provider's documentation.")
+                return
+            cur = self.model.text().strip()
+            m, ok = QInputDialog.getItem(self, "Choose a model", f"Models available to your {prov} key:", names,
+                                         names.index(cur) if cur in names else 0, False)
+            if ok and m:
+                self.model.setText(m)
+                self.app.status(f"Model set to {m} - click Save settings to keep it.")
+        self._bg(lambda: list_models(prov, base, key), pick, "Asking the provider for its models...")
 
     def _test_net(self):
         from ..services import net

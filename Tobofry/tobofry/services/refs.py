@@ -199,6 +199,10 @@ def from_ris(text):
             cur["doi"] = clean_doi(val)
         elif tag == "UR":
             cur["url"] = val
+        elif tag in ("AB", "N2"):
+            cur["abstract"] = (cur.get("abstract", "") + " " + val).strip()
+        elif tag == "AN" and val.isdigit():
+            cur["pmid"] = val
     return recs
 
 

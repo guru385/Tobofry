@@ -13,7 +13,7 @@ import requests
 
 # Model names change often - they are only defaults and are editable in Settings.
 PRESETS = {
-    "OpenAI": {"type": "openai", "base_url": "https://api.openai.com/v1", "model": "gpt-4.1", "key": True},
+    "OpenAI": {"type": "openai", "base_url": "https://api.openai.com/v1", "model": "", "key": True},
     "Google Gemini": {"type": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
                       "model": "gemini-2.5-pro", "key": True},
     "OpenRouter": {"type": "openai", "base_url": "https://openrouter.ai/api/v1", "model": "openai/gpt-4.1", "key": True},
@@ -49,6 +49,49 @@ def make_llm(provider, base_url, model, api_key="", temperature=0.2, max_tokens=
     return LLMClient(provider, base_url, model, api_key, temperature, max_tokens, log=log)
 
 
+def list_models(provider, base_url, api_key, timeout=30) -> list[str]:
+    """Ask the provider which models this key can use (OpenAI-compatible /models, or Anthropic /v1/models)."""
+    preset = PRESETS.get(provider, PRESETS.get("Custom (OpenAI-compatible)", {}))
+    base = (base_url or preset.get("base_url", "")).rstrip("/")
+    if preset.get("type") == "none":
+        return []
+    if preset.get("type") == "anthropic":
+        r = requests.get("https://api.anthropic.com/v1/models", timeout=timeout,
+                         headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"})
+    else:
+        r = requests.get(base + "/models", timeout=timeout,
+                         headers={"Authorization": f"Bearer {api_key}"} if api_key else {})
+    if r.status_code in (401, 403):
+        raise ProviderError("The key was refused. Check the API key (and that billing is set up with the provider).")
+    r.raise_for_status()
+    data = r.json()
+    items = data.get("data") or data.get("models") or []
+    names = sorted({(m.get("id") or m.get("name") or "").replace("models/", "") for m in items if isinstance(m, dict)})
+    skip = ("embed", "tts", "whisper", "transcri", "dall-e", "image", "moderation", "audio", "realtime", "search")
+    return [n for n in names if n and not any(k in n.lower() for k in skip)]
+
+
+def friendly_error(provider, base_url, err) -> str:
+    """Turn low-level connection errors into plain advice."""
+    t = str(err)
+    local = any(h in (base_url or "") for h in ("localhost", "127.0.0.1"))
+    if local and ("10061" in t or "refused" in t.lower() or "NewConnectionError" in t):
+        return (f"Tobofry is set to use {provider}, an AI that runs on this computer, but it is not running here.\n\n"
+                "To fix: open Settings & Security, choose your online AI provider (for example Gemini), paste its key, "
+                "then click Test connection and Save settings. Or install and start the local AI (ollama.com), or "
+                "choose 'No AI (checks only)'.")
+    if "getaddrinfo" in t or "NameResolution" in t or "11001" in t:
+        return (f"Tobofry could not reach {provider} - this computer could not look up its internet address.\n\n"
+                "Check that the internet works in your browser. On a college, hospital or office network, set the "
+                "proxy in Settings & Security > Internet connection, then click 'Test internet connection'.")
+    if "model" in t.lower() and ("404" in t or "not found" in t.lower() or "does not exist" in t.lower()):
+        return (f"{provider} does not recognise the model name set in Settings. Open Settings & Security, click "
+                "'List models', pick one, then Save settings.\n\nDetails: " + t[:300])
+    if "timed out" in t.lower() or "Timeout" in t:
+        return f"{provider} did not answer in time. Check the internet connection and try again.\n\nDetails: {t[:300]}"
+    return f"Provider request failed: {t}"
+
+
 class ProviderError(Exception):
     pass
 
@@ -68,7 +111,8 @@ class LLMClient:
         self.log = log or (lambda *_: None)
         self._drop: set[str] = set()  # parameters this endpoint rejected
         if not self.base_url or not self.model:
-            raise ProviderError("Base URL and model must be set in Settings.")
+            raise ProviderError("Choose a model: open Settings & Security, click 'List models', pick one and "
+                                "Save settings.")
 
     def describe(self) -> str:
         return f"{self.provider} / {self.model}"
@@ -88,7 +132,7 @@ class LLMClient:
                 time.sleep(wait)
             except _Adapt as e:
                 last_err = e  # a parameter was dropped; retry immediately
-        raise ProviderError(f"Provider request failed: {last_err}")
+        raise ProviderError(friendly_error(self.provider, self.base_url, last_err))
 
     def test(self) -> str:
         return self.chat("You are a connectivity test.", "Reply with the single word OK.", json_mode=False)

@@ -52,6 +52,9 @@ CREATE TABLE IF NOT EXISTS prompt_versions(
 CREATE TABLE IF NOT EXISTS assistant_runs(
   id INTEGER PRIMARY KEY, project_id INTEGER, created TEXT, prompt TEXT, command TEXT, inputs TEXT, output TEXT,
   model TEXT);
+CREATE TABLE IF NOT EXISTS ip_records(
+  id INTEGER PRIMARY KEY, kind TEXT, title TEXT, office TEXT, app_no TEXT, filed TEXT, status TEXT,
+  next_action TEXT, deadline TEXT, notes TEXT, created TEXT, updated TEXT);
 CREATE TABLE IF NOT EXISTS shared_notes(
   id INTEGER PRIMARY KEY, project_id INTEGER, created TEXT, author TEXT, text TEXT);
 """
@@ -126,6 +129,25 @@ class ProjectDB:
     def list_audit(self, limit=-1):
         return self._all("SELECT a.*, p.name AS project FROM audit a LEFT JOIN projects p ON p.id=a.project_id "
                          "ORDER BY a.id DESC LIMIT ?", (limit,))
+
+    # ------------------------------------------------------------------ IP Manager
+    def list_ip(self):
+        return self._all("SELECT * FROM ip_records ORDER BY COALESCE(NULLIF(deadline,''),'9999'), id DESC")
+
+    def add_ip(self, **f):
+        cols = ("kind", "title", "office", "app_no", "filed", "status", "next_action", "deadline", "notes")
+        self._x(f"INSERT INTO ip_records({','.join(cols)},created,updated) VALUES({','.join('?' * len(cols))},?,?)",
+                tuple(f.get(c, "") for c in cols) + (now(), now()))
+
+    def update_ip(self, rid, **f):
+        cols = [c for c in f if c in ("kind", "title", "office", "app_no", "filed", "status", "next_action",
+                                      "deadline", "notes")]
+        if cols:
+            self._x(f"UPDATE ip_records SET {', '.join(c + '=?' for c in cols)}, updated=? WHERE id=?",
+                    tuple(f[c] for c in cols) + (now(), rid))
+
+    def delete_ip(self, rid):
+        self._x("DELETE FROM ip_records WHERE id=?", (rid,))
 
     def notify(self, text, level="info", project_id=None):
         self._x("INSERT INTO notifications(created,level,text,project_id) VALUES(?,?,?,?)",

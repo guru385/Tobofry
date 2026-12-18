@@ -106,3 +106,22 @@ def test_every_button_responds(env, monkeypatch, with_project):
     assert not errors, errors
     assert clicked > 60, clicked
     assert seen  # buttons gave feedback
+
+
+def test_about_shows_licence_and_notices(env, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QTabWidget
+    from tobofry import legal
+    from tobofry.ui.main_window import MainWindow
+    shown = {}
+
+    def fake_exec(self):
+        tabs = self.findChild(QTabWidget)
+        shown["tabs"] = [tabs.tabText(i) for i in range(tabs.count())]
+        return 0
+    monkeypatch.setattr(QDialog, "exec", fake_exec)
+    app = QApplication.instance() or QApplication([])
+    w = MainWindow(offline=True)
+    w._about()
+    assert shown["tabs"] == ["About", "Licence", "Third-party notices", "Privacy"]
+    assert "Dr. Gurumurthy" in legal.LICENSE and "PySide6" in legal.NOTICES
+    _ = app

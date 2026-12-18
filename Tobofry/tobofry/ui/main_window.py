@@ -19,13 +19,31 @@ from ..db import ProjectDB
 from ..version import APP_NAME, COPYRIGHT, CREATOR, __version__
 from .modules import MODULES
 from .pages import HomePage, ProjectsPage, SettingsPage, StudioPage
-from . import pages2, pages3
+from . import pages2, pages3, pages4, pages5
 from ..services import prompts as prompt_lib
 from ..services import http as webhttp, monitor as mon, net
 from .theme import ACCENTS, stylesheet
 from .widgets import Ribbon, icon, open_path, smooth_scrolling
 
 SUPPORTED = (".docx", ".pdf", ".txt", ".md")
+
+
+def _glyph_icon(text, colour, size=64):
+    from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor(colour))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(2, 2, size - 4, size - 4, 14, 14)
+    f = QFont("Segoe UI", int(size * (0.34 if len(text) > 1 else 0.5)))
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(QColor("white"))
+    p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, text)
+    p.end()
+    return QIcon(pm)
 
 
 class _UpdSignals(QObject):
@@ -159,7 +177,10 @@ class MainWindow(QMainWindow):
             it.setData(Qt.ItemDataRole.UserRole, key)
             it.setToolTip(desc)
             self.sidebar.addItem(it)
-            pg = {"assistant": pages3.AssistantPage, "prompts": pages3.PromptLibraryPage, "home": HomePage, "projects": ProjectsPage, "studio": StudioPage, "settings": SettingsPage,
+            pg = {"systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
+                  "compare": pages5.ComparePage, "lab": pages5.LabToolsPage, "language": pages4.LanguagePage, "writing": pages4.WritingToolsPage, "integrity": pages4.IntegrityPage,
+                  "plagiarism": pages4.PlagiarismPage, "ipmanager": pages4.IPManagerPage,
+                  "connectors": pages4.ConnectorsPage, "assistant": pages3.AssistantPage, "prompts": pages3.PromptLibraryPage, "home": HomePage, "projects": ProjectsPage, "studio": StudioPage, "settings": SettingsPage,
                   "literature": pages2.LiteraturePage, "journals": pages2.JournalPage, "data": pages2.DataLabPage, "figures": pages2.FiguresPage,
                   "editorial": pages2.EditorialPage, "ip": pages2.IPPage, "presentation": pages2.PresentationPage,
                   "references": pages2.ReferencesPage, "bioinfo": pages2.BioPage, "monitor": pages2.MonitorPage,
@@ -323,7 +344,7 @@ class MainWindow(QMainWindow):
         self._proj_text = f"  Project: {p['name']}" if p else "  No project open — drop a manuscript on the window"
         if not self._msg_timer.isActive():
             self.sb_proj.setText(self._proj_text)
-        self.sb_ai.setText(f"AI: {self.cfg['provider']} / {self.cfg['model']}   ")
+        self.sb_ai.setText(f"AI: {self.cfg['provider']} / {self.cfg['model'] or '(choose a model in Settings)'}   ")
         n = self.db.unread_count()
         self.bell.setText(f"Alerts ({n})" if n else "Alerts")
         self.notes.clear()
@@ -468,6 +489,19 @@ class MainWindow(QMainWindow):
 
     def _daily_check(self):
         import datetime as _d
+        today = _d.date.today().isoformat()
+        if self.cfg.get("ip_last_reminder") != today:
+            try:
+                for r, msg in pages5.store(self).inv_alerts():
+                    self.db.notify(f"Inventory: {r['name']} {msg}", "warning")
+            except Exception:
+                pass
+            try:
+                pages4.ip_reminders(self.db)
+                self.cfg["ip_last_reminder"] = today
+                config.save_config(self.cfg)
+            except Exception:
+                pass
         if net.is_offline() or self.db.last_monitor_day() == _d.date.today().isoformat() or \
                 not self.db.list_watches(active_only=True):
             return
@@ -550,9 +584,17 @@ class MainWindow(QMainWindow):
                  "editorial": "SP_FileDialogDetailedView", "ip": "SP_DialogSaveButton", "presentation": "SP_TitleBarMaxButton",
                  "references": "SP_DirLinkIcon", "bioinfo": "SP_DriveNetIcon", "monitor": "SP_BrowserReload",
                  "collab": "SP_DirHomeIcon", "integrations": "SP_DriveCDIcon", "settings": "SP_FileDialogDetailedView"}
+        glyphs = {"language": ("Aa", "#1565c0"), "compare": ("⇄", "#6a1b9a"), "writing": ("✎", "#2e7d32"),
+                  "integrity": ("✓", "#00897b"), "plagiarism": ("%", "#c62828"), "systematic": ("Σ", "#ef6c00"),
+                  "pdflib": ("P", "#b71c1c"), "lab": ("⚗", "#00838f"), "ipmanager": ("©", "#5d4037"),
+                  "connectors": ("⇌", "#455a64")}
         for i in range(self.sidebar.count()):
             it = self.sidebar.item(i)
-            it.setIcon(icon(self, icons.get(it.data(Qt.ItemDataRole.UserRole), "SP_FileIcon")))
+            key = it.data(Qt.ItemDataRole.UserRole)
+            if key in glyphs:
+                it.setIcon(_glyph_icon(*glyphs[key]))
+            else:
+                it.setIcon(icon(self, icons.get(key, "SP_FileIcon")))
 
     def command_palette(self):
         pages3.CommandPalette(self).exec()
@@ -628,15 +670,70 @@ class MainWindow(QMainWindow):
         self._upd_worker.start(lambda: updater.download_and_verify(info))
 
     def _about(self):
-        QMessageBox.about(self, APP_NAME, f"<h2>Tobofry {__version__}</h2>"
-                          f"<p><b>Created by {CREATOR}</b><br>{COPYRIGHT}</p>"
-                          "<p>AI research workstation: projects, verified manuscript revision, AI assistant and "
-                          "commands, prompt library, literature and journals, references, statistics, figures, "
-                          "peer review, proposals and IP drafts, presentations, bioinformatics and patents, "
-                          "daily monitor, collaboration and integrations. Every module is always available.</p>"
-                          f"<p>Data folder: {config.app_dir()}<br>Projects: {self.cfg['projects_root']}</p>")
+        from PySide6.QtWidgets import QTabWidget, QTextBrowser, QVBoxLayout
+
+        from .. import legal
+        d = QDialog(self)
+        d.setWindowTitle(f"About {APP_NAME}")
+        d.resize(820, 600)
+        lay = QVBoxLayout(d)
+        tabs = QTabWidget()
+        about = QTextBrowser()
+        about.setOpenExternalLinks(True)
+        logo = config.resource_path("assets/tobofry_64.png")
+        img = f'<img src="{logo.as_posix()}" width="64" height="64">' if logo.exists() else ""
+        about.setHtml(f"{img}<h2>Tobofry {__version__}</h2>"
+                      f"<p><b>Created by {CREATOR}</b><br>{COPYRIGHT}. All rights reserved.</p>"
+                      "<p>AI research workstation: projects, verified manuscript revision, AI assistant and "
+                      "commands, prompt library, literature and journals, references, statistics, figures, "
+                      "peer review, proposals and IP drafts, presentations, bioinformatics and patents, "
+                      "daily monitor, collaboration and integrations. Every module is always available.</p>"
+                      "<p>Tobofry includes open-source components used under their own licences: see the "
+                      "<b>Third-party notices</b> tab.</p>"
+                      f"<p>Data folder: {config.app_dir()}<br>Projects: {self.cfg['projects_root']}</p>")
+        lic = QTextBrowser()
+        lic.setPlainText(legal.LICENSE)
+        notices = QTextBrowser()
+        notices.setOpenExternalLinks(True)
+        notices.setMarkdown(legal.NOTICES)
+        tabs.addTab(about, "About")
+        tabs.addTab(lic, "Licence")
+        tabs.addTab(notices, "Third-party notices")
+        priv = QTextBrowser()
+        priv.setPlainText(legal.PRIVACY)
+        tabs.addTab(priv, "Privacy")
+        lay.addWidget(tabs)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        d.exec()
 
     def closeEvent(self, e):
+        try:
+            from ..services import ltpack
+            ltpack.stop()
+        except Exception:
+            pass
+        sp = self.pages.get("settings")
+        try:
+            saved = config.load_config()
+            key_now = sp.key.text().strip()
+            unsaved = (sp.provider.currentText() != saved.get("provider") or sp.model.text().strip() != saved.get("model")
+                       or key_now != (config.get_api_key(saved, sp.provider.currentText()) or ""))
+        except Exception:
+            unsaved = False
+        if unsaved:
+            ans = QMessageBox.question(self, APP_NAME, "Your AI settings (provider, model or key) have changes that are "
+                                       "not saved. Save them before closing?",
+                                       QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard |
+                                       QMessageBox.StandardButton.Cancel)
+            if ans == QMessageBox.StandardButton.Cancel:
+                e.ignore()
+                return
+            if ans == QMessageBox.StandardButton.Save:
+                sp.save()
+            else:
+                self.cfg.update(provider=saved.get("provider"), base_url=saved.get("base_url"), model=saved.get("model"))
         try:
             self.cfg["sidebar_width"] = self.body_split.sizes()[0]
             config.save_config(self.cfg)

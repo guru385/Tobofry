@@ -41,6 +41,38 @@ TARGETS = {
                                "and suggested icons.",
 }
 
+WRITING = {
+    "Submission pack": "Cover letter to the editor (journal name [AUTHOR TO COMPLETE]); title page (title, short title, "
+                       "authors and affiliations [AUTHOR TO COMPLETE], corresponding author, word counts); 3-5 "
+                       "highlights (each under 85 characters); CRediT author contribution statement with roles "
+                       "[AUTHOR TO CONFIRM]; declarations of interest, funding, ethics approval, consent, data "
+                       "availability and AI use, each with [AUTHOR TO CONFIRM] where the manuscript is silent.",
+    "Reviewer simulator": "Three independent peer reviews in different voices: (1) a methods and statistics reviewer, "
+                          "(2) a subject expert, (3) a strict handling editor. Each: summary, major concerns, minor "
+                          "concerns, and a recommendation (accept / minor / major / reject) with reasons. Then a "
+                          "prioritised list of what to fix before submission.",
+    "Writing coach": "Section-by-section assessment: Title, Abstract, Introduction (gap and aim clear?), Methods "
+                     "(reproducible?), Results (match methods, no interpretation?), Discussion (limitations, over-claiming?), "
+                     "Conclusion (supported?). For each: score out of 10, what works, what to fix, an example rewrite of "
+                     "one weak sentence.",
+    "Abstract and title lab": "Five alternative titles (informative, declarative, question, short, keyword-rich) with a "
+                              "note on each; two structured abstracts (250 words and 150 words) using only manuscript "
+                              "facts; 6 keywords.",
+    "Plain-language summary and outreach": "Plain-language summary (about 200 words, reading age 12-14); a short press "
+                                           "release with a headline and two quotable lines marked [AUTHOR TO APPROVE]; "
+                                           "a 5-post social media thread; one tweet-length summary.",
+    "AI-use disclosure statement": "A journal-style statement of how AI tools were used in preparing the manuscript: "
+                                   "which tools [AUTHOR TO COMPLETE], for what (language editing, literature search, "
+                                   "analysis), and that the authors checked all output and take responsibility. Give a "
+                                   "short and a detailed version.",
+    "Reporting guideline check": "Pick the reporting guideline that fits the study design (CONSORT for randomised "
+                                 "trials, STROBE for observational studies, PRISMA for systematic reviews, ARRIVE for "
+                                 "animal research, CARE for case reports, STARD for diagnostic accuracy, SRQR/COREQ for "
+                                 "qualitative research) and say which one and why. Then go item by item: reported "
+                                 "(quote where), partly reported, or missing, and what to add.",
+}
+TARGETS.update(WRITING)
+
 RULES = """Use ONLY facts in the manuscript. Never invent data, results, inventors, dates, funding or citations.
 Where information is missing, write [AUTHOR TO COMPLETE]. Return JSON:
 {"title": str, "sections": [{"heading": str, "paragraphs": [str], "bullets": [str]}],
