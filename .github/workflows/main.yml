@@ -70,7 +70,7 @@ jobs:
           --icon assets/tobofry.ico --version-file version_info.txt
           --add-data "tobofry/core/default_prompt.md;tobofry/core"
           --add-data "tobofry/core/prompt_tobofry_master.md;tobofry/core"
-          --add-data "assets;assets"
+          --add-data "assets;assets" --add-data "tobofry/data;tobofry/data" --collect-data spellchecker --hidden-import nltk.corpus.reader.wordnet
           --collect-data docx --collect-data pptx
           --hidden-import keyring.backends.Windows
           --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.Qt3DCore
@@ -85,6 +85,12 @@ jobs:
           if ($p.HasExited) { throw "Tobofry.exe exited early with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id -Force
           Write-Host "Tobofry.exe started and stayed running."
+
+      - name: Build the installer (Tobofry-Setup.exe)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer\Tobofry.iss
 
       - name: Checksum
         shell: pwsh
@@ -108,3 +114,4 @@ jobs:
           files: |
             Tobofry/dist/Tobofry.exe
             Tobofry/dist/Tobofry.exe.sha256
+            Tobofry/dist/Tobofry-Setup.exe
