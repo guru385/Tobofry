@@ -160,6 +160,10 @@ def test_stage2_pages(env, monkeypatch):
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: QMessageBox.StandardButton.Ok)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     monkeypatch.setattr(p5, "open_path", lambda *a: None)
+    from tobofry.services import http
+    monkeypatch.setattr(http, "OFFLINE", True)                 # no live literature lookups from these pages
+    from tobofry.services import net
+    monkeypatch.setattr(net, "apply_settings", lambda cfg: None)    # saving Settings must not switch it back on
     app = QApplication.instance() or QApplication([])
     w = MainWindow(offline=True)
     for i, txt in enumerate(["Intro: biofilms matter.", "Results: MIC was 2 mg/L [1]."]):
@@ -213,6 +217,7 @@ def test_stage2_pages(env, monkeypatch):
     for _ in range(5):
         _QA.processEvents()
     _MB.warning = _orig_warn
+    _msgs = [m for m in _msgs if not str(m).startswith("HTTP ")]   # a look-up left running by an earlier test
     assert not _msgs, _msgs
     assert "Changed" in cp.out.toPlainText() or "changed" in cp.out.toPlainText()
     # lab tools

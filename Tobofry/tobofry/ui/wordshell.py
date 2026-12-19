@@ -5,6 +5,7 @@ import datetime as _dt
 import html
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -85,9 +86,19 @@ class DocumentPage(QWidget):
         self.view = QTextBrowser()
         self.view.setOpenLinks(False)
         self.view.setStyleSheet("QTextBrowser{background:#e9edf2;border:0}")
+        self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.view.customContextMenuRequested.connect(self._context_menu)
         split.addWidget(self.view)
         # task pane
         self.pane = QTabWidget()
+        self.guided = GuidedPanel(self)
+        from PySide6.QtWidgets import QScrollArea
+        gs = QScrollArea()
+        gs.setWidgetResizable(True)
+        gs.setFrameShape(QScrollArea.Shape.NoFrame)
+        gs.setWidget(self.guided)
+        self.guided.setMinimumHeight(640)
+        self.pane.addTab(gs, "Guided review")
         self.pane.addTab(self._suggestions_tab(), "Suggestions")
         self.pane.addTab(self._comments_tab(), "Comments")
         self.pane.addTab(self._workflow_tab(), "Workflow")
@@ -116,6 +127,7 @@ class DocumentPage(QWidget):
         self.b_rej = _btn("Reject", self.reject)
         row.addWidget(self.b_acc)
         row.addWidget(self.b_rej)
+        row.addWidget(_btn("Edit...", self.edit_change, tip="Accept with your own wording"))
         row.addWidget(_btn("‹ Previous", self.prev))
         row.addWidget(_btn("Next ›", self.next))
         v.addLayout(row)
@@ -268,10 +280,7 @@ class DocumentPage(QWidget):
             d = self.decisions.get(c.id)
             mark = {"accept": "✔ ", "reject": "✖ "}.get(d, "")
             name, col, bg = TYPES.get(c.type, TYPES["manual"])
-            what = {"replace": f"{c.before.strip()[:40]} → {c.after.strip()[:40]}",
-                    "ins": f"add: {c.after.strip()[:70]}", "del": f"remove: {c.before.strip()[:70]}",
-                    "ins_para": f"new paragraph: {c.after.strip()[:60]}",
-                    "del_para": f"remove paragraph: {c.before.strip()[:60]}"}[c.kind]
+            what = describe_change(c)
             it = QListWidgetItem(f"{mark}{name} · ¶{c.para + 1}\n{what}")
             it.setBackground(QColor("#" + bg))
             it.setForeground(QColor("#" + col))
@@ -288,8 +297,8 @@ class DocumentPage(QWidget):
                                                                   else "") + f"\n{c['text']}")
             it.setData(Qt.ItemDataRole.UserRole, c["para"])
             self.clist.addItem(it)
-        self.pane.setTabText(0, f"Suggestions ({len(self.changes) - done})")
-        self.pane.setTabText(1, f"Comments ({len(self.comments)})")
+        self.pane.setTabText(1, f"Suggestions ({len(self.changes) - done})")
+        self.pane.setTabText(2, f"Comments ({len(self.comments)})")
 
     # ------------------------------------------------------------------ decisions
     def _select(self, row):
@@ -303,9 +312,23 @@ class DocumentPage(QWidget):
         self.render()
         self.view.scrollToAnchor(f"c{c.id}")
 
+    def _need(self, changes=True):
+        if not self.path:
+            QMessageBox.information(self, "Tobofry", "Open a document first: File > Open, or Home > Add manuscript.")
+            return False
+        if changes and not self.changes:
+            QMessageBox.information(self, "Tobofry", "This document has no tracked changes to accept or reject.\n\n"
+                                    "Use Review > Start revision, or the Guided review tab, to get suggestions.")
+            return False
+        return True
+
     def _decide(self, how):
+        if not self._need():
+            return
         row = self.slist.currentRow()
         if not (0 <= row < len(self.changes)):
+            self.pane.setCurrentIndex(1)
+            QMessageBox.information(self, "Tobofry", "Select a suggestion in the list first.")
             return
         self.decisions[self.changes[row].id] = how
         self.render()
@@ -319,12 +342,75 @@ class DocumentPage(QWidget):
         self._decide("reject")
 
     def next(self):
+        if not self._need():
+            return
+        self.pane.setCurrentIndex(1)
         self.slist.setCurrentRow(min(self.slist.currentRow() + 1, self.slist.count() - 1))
 
     def prev(self):
+        if not self._need():
+            return
+        self.pane.setCurrentIndex(1)
         self.slist.setCurrentRow(max(self.slist.currentRow() - 1, 0))
 
+    def edit_change(self):
+        """Accept the selected suggestion with your own wording."""
+        if not self._need():
+            return
+        row = self.slist.currentRow()
+        if not (0 <= row < len(self.changes)):
+            QMessageBox.information(self, "Tobofry", "Select a suggestion in the list first.")
+            return
+        c = self.changes[row]
+        if c.kind in ("del", "del_para"):
+            QMessageBox.information(self, "Tobofry", "This suggestion only removes text: Accept or Reject it, or use "
+                                    "'Edit paragraph' (right-click the text) to write your own wording.")
+            return
+        cur = self.decisions.get(c.id)
+        start = cur[1] if isinstance(cur, tuple) else c.after
+        text, ok = QInputDialog.getMultiLineText(self, "Edit suggestion", "Your wording:", start)
+        if ok and text.strip():
+            self.decisions[c.id] = ("edit", text.strip())
+            self.render()
+            self._fill_lists()
+            self.slist.setCurrentRow(min(row + 1, len(self.changes) - 1))
+
+    def edit_paragraph_at(self, pos=None):
+        """Right-click > Edit this paragraph: your own wording, saved as a tracked change."""
+        if not self._need(changes=False) or not self.app.current_pid:
+            return
+        cur = self.view.cursorForPosition(pos) if pos is not None else self.view.textCursor()
+        block = cur.block().text().strip()
+        if not block:
+            QMessageBox.information(self, "Tobofry", "Click inside a paragraph first.")
+            return
+        from docx import Document
+        tmp_texts = [p.text for p in Document(str(self.path)).paragraphs]
+        # the shown paragraph (with your decisions) is matched to the file's paragraph by its words
+        import difflib
+        best = max(range(len(tmp_texts)), key=lambda i: difflib.SequenceMatcher(None, tmp_texts[i][:400],
+                                                                                 block[:400]).ratio())
+        text, ok = QInputDialog.getMultiLineText(self, "Edit paragraph", f"Paragraph {best + 1} - your wording:", block)
+        if not ok or text.strip() == block:
+            return
+        out = self._out("edited")
+        TD.edit_paragraph(self.path, out, best, text.strip(), self.decisions)
+        self.app.db.add_upload(self.app.current_pid, out)
+        self.app.refresh_all()
+        self.load(self.app.db.list_uploads(self.app.current_pid)[-1]["stored_path"])
+        self.app.status("Your edit was saved as a tracked change (grey: 'Your own edits').")
+
+    def _context_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addAction("Edit this paragraph...", lambda: self.edit_paragraph_at(pos))
+        m.addAction("Start guided review here", lambda: (self.pane.setCurrentIndex(0), self.guided.start()))
+        m.addAction("Copy", self.view.copy)
+        m.exec(self.view.mapToGlobal(pos))
+
     def decide_all(self, how):
+        if not self._need():
+            return
         t = self.type_cb.currentData()
         for c in self.changes:
             if t is None or c.type == t:
@@ -340,7 +426,13 @@ class DocumentPage(QWidget):
         return folder / f"{stem}_{suffix}_{_dt.datetime.now():%Y%m%d_%H%M}.docx"
 
     def save_version(self):
+        if not self._need(changes=False):
+            return
         if not self.path or not self.app.current_pid:
+            return
+        if not self.decisions:
+            QMessageBox.information(self, "Tobofry", "Nothing to save yet: accept, reject or edit some suggestions "
+                                    "first (or use 'Approve final' to accept everything).")
             return
         out = self._out("reviewed")
         n = TD.apply(self.path, out, self.decisions)
@@ -352,6 +444,8 @@ class DocumentPage(QWidget):
         self.load(new)
 
     def approve(self):
+        if not self._need(changes=False):
+            return
         if not self.path or not self.app.current_pid:
             QMessageBox.information(self, "Tobofry", "Open a project and a document first.")
             return
@@ -382,6 +476,8 @@ class DocumentPage(QWidget):
 
     # ------------------------------------------------------------------ Word round trip, comments, search
     def edit_in_word(self):
+        if not self._need(changes=False):
+            return
         if not self.path or not self.app.current_pid:
             return
         p = self.app.db.get_project(self.app.current_pid)
@@ -406,6 +502,8 @@ class DocumentPage(QWidget):
         self.app.status("Your Word edits were added as a new version.")
 
     def new_comment(self):
+        if not self._need(changes=False):
+            return
         if not self.path or not self.app.current_pid:
             return
         para = None
@@ -426,7 +524,7 @@ class DocumentPage(QWidget):
         self.app.db.add_upload(self.app.current_pid, out)
         self.app.refresh_all()
         self.load(self.app.db.list_uploads(self.app.current_pid)[-1]["stored_path"])
-        self.pane.setCurrentIndex(1)
+        self.pane.setCurrentIndex(2)
 
     def find_next(self):
         if not self.view.find(self.find.text()):
@@ -459,12 +557,12 @@ class DocumentPage(QWidget):
         elif k == "progress":
             self.wf_bar.setValue(int(1000 * float(ev.get("fraction") or 0)))
             self.wf_lbl.setText(ev.get("message", ""))
-            self.pane.setCurrentIndex(2)
+            self.pane.setCurrentIndex(3)
         elif k == "__done__":
             st = json.loads((Path(ev["folder"]) / "workflow.json").read_text(encoding="utf-8"))
             self.refresh()
             self.load(st["tracked"], view="colour")
-            self.pane.setCurrentIndex(0)
+            self.pane.setCurrentIndex(1)
             self.wf_lbl.setText("Finished. Review each suggestion, then click 'Approve final'.")
 
 
@@ -607,6 +705,10 @@ class BackstagePage(QWidget):
         rows = sorted({i.row() for i in self.t.selectedIndexes()})
         if rows:
             self.open_file(self.rows[rows[0]]["path"])
+        elif self.rows:
+            QMessageBox.information(self, "Tobofry", "Click a file in the list first (or double-click it to open).")
+        else:
+            self.browse()
 
     def browse(self):
         f, _ = QFileDialog.getOpenFileName(self, "Open", "", "Documents (*.docx *.pdf *.txt *.md);;All files (*.*)")
@@ -663,3 +765,371 @@ class BackstagePage(QWidget):
         pr = QPrinter(QPrinter.PrinterMode.HighResolution)
         if QPrintDialog(pr, self).exec():
             dp.view.document().print_(pr)
+
+
+def _show(t, n=40):
+    """Visible text for a change: spaces and line breaks are named instead of looking blank."""
+    if t == "":
+        return "(nothing)"
+    if not t.strip():
+        return {" ": "a space", "  ": "two spaces", "\t": "a tab", "\n": "a line break"}.get(t, f"{len(t)} spaces")
+    t = t.strip()
+    return t[:n] + ("…" if len(t) > n else "")
+
+
+def describe_change(c):
+    """One readable line for a tracked change (never a blank 'remove:')."""
+    ctx = getattr(c, "near", "") or ""
+    near = f"  after '…{ctx.strip()[-30:]}'" if ctx.strip() else ""
+    if c.kind == "replace":
+        if c.before.strip() == c.after.strip():
+            return f"spacing: '{c.before}' → '{c.after}'{near}"
+        return f"{_show(c.before)} → {_show(c.after)}"
+    if c.kind == "ins":
+        return f"add {_show(c.after, 70)}" + (near if not c.after.strip() else "")
+    if c.kind == "del":
+        return f"remove {_show(c.before, 70)}" + (near if not c.before.strip() or len(c.before.strip()) < 3 else "")
+    if c.kind == "ins_para":
+        return f"new paragraph: {_show(c.after, 60)}"
+    return f"remove paragraph: {_show(c.before, 60)}"
+
+
+# ======================================================================= guided review panel
+class GuidedPanel(QWidget):
+    """Sentence by sentence from the start: word suggestions first, then the whole sentence (clarity, latest research,
+    outdated statements, new citations). Approve, edit or reject each; approved changes appear in the page at once."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page, self.app, self.g = page, page.app, None
+        self.items = []
+        v = QVBoxLayout(self)
+        self.intro = QLabel("Sentence by sentence: <b>words</b> first (click a word for alternatives), then the "
+                            "<b>whole sentence</b> (clarity, latest research, new citations).")
+        self.intro.setWordWrap(True)
+        v.addWidget(self.intro)
+        row = QHBoxLayout()
+        self.b_start = _btn("Start from the beginning", self.start, True)
+        row.addWidget(self.b_start)
+        row.addWidget(_btn("‹ Sentence", lambda: self.move(-1)))
+        row.addWidget(_btn("Sentence ›", lambda: self.move(1)))
+        v.addLayout(row)
+        from PySide6.QtWidgets import QCheckBox
+        self.auto_clarity = QCheckBox("Suggest clearer wording for every sentence")
+        self.auto_clarity.setChecked(True)
+        self.auto_research = QCheckBox("Check the latest research for every sentence (online, slower)")
+        v.addWidget(self.auto_clarity)
+        v.addWidget(self.auto_research)
+        self.where = QLabel("")
+        self.where.setStyleSheet("color:gray")
+        v.addWidget(self.where)
+        self.sent = QTextBrowser()
+        self.sent.setOpenLinks(False)
+        self.sent.anchorClicked.connect(self._word_clicked)
+        self.sent.setMaximumHeight(100)
+        v.addWidget(self.sent)
+        self.alts = QListWidget()
+        self.alts.setMaximumHeight(110)
+        self.alts.itemDoubleClicked.connect(self._use_alternative)
+        self.alts.hide()
+        v.addWidget(self.alts)
+        self.list = QListWidget()
+        self.list.setWordWrap(True)
+        self.list.currentRowChanged.connect(self._select)
+        v.addWidget(self.list, 1)
+        self.detail = QLabel("")
+        self.detail.setWordWrap(True)
+        self.detail.setOpenExternalLinks(True)
+        v.addWidget(self.detail)
+        from PySide6.QtWidgets import QPlainTextEdit
+        self.edit = QPlainTextEdit()
+        self.edit.setPlaceholderText("The wording that will be applied - you can change it before approving.")
+        self.edit.setMaximumHeight(64)
+        v.addWidget(self.edit)
+        row = QHBoxLayout()
+        self.b_ok = _btn("Approve", self.approve, True)
+        row.addWidget(self.b_ok)
+        row.addWidget(_btn("Reject", self.reject))
+        row.addWidget(_btn("Approve all word fixes", self.approve_words))
+        v.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(_btn("Clearer wording", self.load_clarity))
+        row.addWidget(_btn("Latest research", self.load_research))
+        row.addWidget(_btn("Edit sentence myself", self.edit_myself))
+        v.addLayout(row)
+        row = QHBoxLayout()
+        self.count = QLabel("")
+        row.addWidget(self.count, 1)
+        row.addWidget(_btn("Finish and save", self.finish, True, tip="References are renumbered with the new citations; "
+                                                                      "the result opens as a tracked version"))
+        v.addLayout(row)
+        from .pages2 import Worker
+        self.w = Worker(self, self._sentence_done, on_fail=lambda m: self.where.setText("Could not check: " + m))
+
+    # ------------------------------------------------------------------
+    def start(self):
+        dp = self.page
+        if not dp._need(changes=False) or not self.app.current_pid:
+            return
+        from ..services import guided as GD
+        src = dp.path
+        if dp.changes:
+            undecided = len(dp.changes) - len(dp.decisions)
+            if undecided and QMessageBox.question(
+                    self, "Tobofry", f"This document still has {undecided} undecided tracked change(s). Accept them and "
+                    "start the guided review on the result?") != QMessageBox.StandardButton.Yes:
+                return
+            src = dp._out("before_guided_review")
+            TD.apply(dp.path, src, dp.decisions, rest="accept")
+        p = self.app.db.get_project(self.app.current_pid)
+        client = None
+        if self.app.cfg.get("provider") != "No AI (checks only)":
+            try:
+                client = self.app.make_client(confidential=bool(p["confidential"]))
+            except Exception:  # noqa: BLE001
+                client = None
+        self.g = GD.GuidedReview(src, Path(p["folder"]) / "workflow", dict(self.app.cfg), client, self.app.db,
+                                 self.app.current_pid, log=self.app.status)
+        if client is None:
+            self.auto_clarity.setText("Suggest clearer wording for every sentence (offline rules - no AI set)")
+        self.show_sentence()
+
+    def move(self, step):
+        if self.g is None:
+            self.start()
+            return
+        self.g.move(step)
+        self.show_sentence()
+
+    def show_sentence(self):
+        g = self.g
+        cur = g.current() if g else None
+        if cur is None:
+            self.where.setText("No sentences to review.")
+            return
+        self.where.setText(f"Sentence {cur['index']} of {cur['total']} · paragraph {cur['paragraph']}")
+        from ..services import guided as GD
+        words = GD.word_spans(cur["text"], cur["start"])
+        h, last = [], cur["start"]
+        t = cur["para_text"]
+        for a, b, w in words:
+            h.append(html.escape(t[last:a]))
+            h.append(f"<a href='w:{a}:{b}' style='color:#1d3f6e;text-decoration:none'>{html.escape(w)}</a>")
+            last = b
+        h.append(html.escape(t[last:cur["end"]]))
+        self.sent.setHtml(f"<div style=\"font-family:'Cambria',Georgia,serif;font-size:12pt\">{''.join(h)}</div>"
+                          "<div style='color:gray;font-size:9pt'>Click a word for alternatives</div>")
+        self.alts.hide()
+        self.items = g.word_items()
+        self._fill()
+        self._render_doc()
+        if (self.auto_clarity.isChecked() or self.auto_research.isChecked()) and not self.w.busy():
+            clar, res = self.auto_clarity.isChecked(), self.auto_research.isChecked()
+            self.where.setText(self.where.text() + " · checking the whole sentence...")
+            self.w.start(lambda: (g.clarity_items() if clar else []) + (g.research_items() if res else []))
+
+    def _sentence_done(self, extra):
+        cur = self.g.current() if self.g else None
+        self.items += [x for x in extra if x["slot"] is (cur or {}).get("slot") and x["original"] == cur["text"]]
+        self._fill()
+        if cur:
+            self.where.setText(f"Sentence {cur['index']} of {cur['total']} · paragraph {cur['paragraph']}")
+
+    def load_clarity(self):
+        if self.g is None:
+            return self.start()
+        if self.w.busy():
+            return self.app.status("Still checking this sentence - please wait.")
+        self.where.setText("Writing a clearer version...")
+        self.w.start(self.g.clarity_items)
+
+    def load_research(self):
+        if self.g is None:
+            return self.start()
+        if self.w.busy():
+            return self.app.status("Still checking this sentence - please wait.")
+        self.where.setText("Searching recent research for this sentence...")
+        self.w.start(self.g.research_items)
+
+    def _fill(self):
+        self.list.blockSignals(True)
+        self.list.clear()
+        for it in self.items:
+            name, col, bg = TYPES.get(it["type"], TYPES["content"])
+            head = {"word": "WORD", "clarity": "SENTENCE · clarity", "evidence": "SENTENCE · research",
+                    "discovery": "NEW STUDY (adds a sentence)", "info": "NOTE", "manual": "YOUR EDIT"}[it["kind"]]
+            what = self._word_view(it) if it["kind"] == "word" else ""
+            text = f"{head} · {it['category'] if it['kind'] == 'word' else name}\n" + (what + "\n" if what else "") + \
+                it["reason"][:220]
+            x = QListWidgetItem(text)
+            x.setBackground(QColor("#" + bg))
+            x.setForeground(QColor("#" + col))
+            self.list.addItem(x)
+        self.list.blockSignals(False)
+        if self.items:
+            self.list.setCurrentRow(0)
+        else:
+            self.detail.setText("No word-level problems in this sentence." +
+                                (" Use 'Clearer wording' or 'Latest research', or go to the next sentence."))
+            self.edit.clear()
+        g = self.g
+        self.count.setText(f"Approved {g.approved} · rejected {g.rejected} · new citations {len(g.wf.new_refs)}"
+                           if g else "")
+
+    def _word_view(self, it):
+        """'time.Its → time. Its': the change shown with the letters around it, so spaces and stops are visible."""
+        t = it["slot"].text if it["slot"].text[it["start"]:it["end"]] == it["original"] else None
+        orig, rep = it["original"], it.get("proposal")
+        if len(orig) > 60:
+            return ""
+        if t is not None and len(orig.strip()) <= 3:
+            a, b = it["start"], it["end"]
+            left = re.search(r"\S{0,12}$", t[:a]).group(0)
+            right = re.match(r"\S{0,12}", t[b:]).group(0)
+            if not orig[:1].isspace():
+                left = re.search(r"\S{0,12}\s?$", t[:a]).group(0)
+            orig, rep = left + orig + right, (left + rep + right) if rep is not None else None
+        return f"{orig.strip()} → {rep.strip()}" if rep is not None else orig.strip()
+
+    def _select(self, row):
+        if not (0 <= row < len(self.items)):
+            return
+        it = self.items[row]
+        src = "".join(f"<br>• {html.escape(s)}" for s in it.get("sources") or [])
+        alts = it.get("alternatives") or []
+        self.detail.setText(f"<b>{html.escape(it['reason'][:400])}</b>" +
+                            (f"<br>Alternatives: {html.escape(', '.join(alts))}" if len(alts) > 1 else "") + src)
+        self.edit.setPlainText(it.get("proposal") or (it["original"] if it["kind"] in ("evidence",) else ""))
+        self.b_ok.setEnabled(it.get("editable", True))
+
+    def approve(self):
+        row = self.list.currentRow()
+        if self.g is None or not (0 <= row < len(self.items)):
+            QMessageBox.information(self, "Tobofry", "Start the guided review and select a suggestion first.")
+            return
+        it = self.items[row]
+        text = self.edit.toPlainText()
+        if it["kind"] == "word" and it.get("proposal") is None and text == "":
+            QMessageBox.information(self, "Tobofry", "This is a hint without an automatic fix. Type your wording in the "
+                                    "box, or use 'Edit sentence myself'.")
+            return
+        if it["kind"] == "evidence" and text.strip() == it["original"].strip():
+            QMessageBox.information(self, "Tobofry", "Change the sentence in the box first (or Reject this hint).")
+            return
+        ok = self.g.apply(it, text if text != (it.get("proposal") or "") else None)
+        if not ok:
+            QMessageBox.information(self, "Tobofry", "This suggestion no longer matches the text (an earlier change "
+                                    "touched it). It was skipped.")
+        self._after_change(row)
+
+    def reject(self):
+        row = self.list.currentRow()
+        if self.g is None or not (0 <= row < len(self.items)):
+            return
+        self.g.reject(self.items[row])
+        self.items.pop(row)
+        self._fill()
+        self._next_if_empty()
+
+    def approve_words(self):
+        if self.g is None:
+            return self.start()
+        for it in sorted([i for i in self.items if i["kind"] == "word" and i.get("proposal") is not None],
+                         key=lambda i: -i["start"]):
+            self.g.apply(it)
+        self.items = [i for i in self.items if i["kind"] != "word" or i.get("proposal") is None]
+        self._refresh_after_edit()
+
+    def _after_change(self, row):
+        self.items.pop(row)
+        self._refresh_after_edit()
+
+    def _refresh_after_edit(self):
+        # positions changed: recompute word items for this sentence, keep sentence-level ones that still match
+        g = self.g
+        keep = [i for i in self.items if i["level"] == "sentence"]
+        cur = g.current()
+        self.items = g.word_items() + [i for i in keep if cur and i["original"] == cur["text"]]
+        if cur:
+            self.show_words_only(cur)
+        self._fill()
+        self._render_doc()
+        self._next_if_empty()
+
+    def show_words_only(self, cur):
+        self.where.setText(f"Sentence {cur['index']} of {cur['total']} · paragraph {cur['paragraph']}")
+
+    def _next_if_empty(self):
+        if not self.items and self.g and not self.g.at_end():
+            self.where.setText(self.where.text() + " · done - moving to the next sentence")
+            self.move(1)
+
+    def edit_myself(self):
+        if self.g is None:
+            return self.start()
+        cur = self.g.current()
+        text, ok = QInputDialog.getMultiLineText(self, "Edit sentence", "Your wording:", cur["text"].strip())
+        if ok and text.strip() and text.strip() != cur["text"].strip():
+            self.g.edit_sentence(text.strip())
+            self._refresh_after_edit()
+
+    def _word_clicked(self, url):
+        s = url.toString()
+        if not s.startswith("w:") or self.g is None:
+            return
+        _, a, b = s.split(":")
+        a, b = int(a), int(b)
+        word = self.g.current()["para_text"][a:b]
+        d = self.g.alternatives(word)
+        self.alts.clear()
+        self.alts.show()
+        self._alt_span = (a, b)
+        head = QListWidgetItem(f"Alternatives for '{word}' - double-click one to suggest it")
+        head.setFlags(Qt.ItemFlag.NoItemFlags)
+        self.alts.addItem(head)
+        for kind in ("synonyms", "broader", "narrower", "antonyms"):
+            for x in (d.get(kind) or [])[:12]:
+                it = QListWidgetItem(f"{x}   ({'opposite' if kind == 'antonyms' else kind[:-1] if kind == 'synonyms' else kind})")
+                it.setData(Qt.ItemDataRole.UserRole, x)
+                self.alts.addItem(it)
+        if d.get("senses"):
+            it = QListWidgetItem("Meaning: " + d["senses"][0]["definition"])
+            it.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.alts.addItem(it)
+        if self.alts.count() == 1:
+            self.alts.addItem("(no alternatives in the dictionary)")
+
+    def _use_alternative(self, item):
+        w = item.data(Qt.ItemDataRole.UserRole)
+        if not w or self.g is None:
+            return
+        a, b = self._alt_span
+        it = self.g.word_choice_item(a, b, w)
+        self.items.insert(0, it)
+        self._fill()
+        self.list.setCurrentRow(0)
+        self.alts.hide()
+
+    def _render_doc(self):
+        if self.g is None:
+            return
+        self.page.view.setHtml(self.g.html())
+        self.page.view.scrollToAnchor("cur")
+
+    def finish(self):
+        if self.g is None:
+            QMessageBox.information(self, "Tobofry", "Start the guided review first.")
+            return
+        if not self.g.approved:
+            QMessageBox.information(self, "Tobofry", "Nothing was approved yet - there is nothing to save.")
+            return
+        out = self.g.finish()
+        st = json.loads((Path(out) / "workflow.json").read_text(encoding="utf-8"))
+        self.app.db.audit("guided review", {"folder": str(out), "approved": self.g.approved}, self.app.current_pid,
+                          "Document")
+        self.g = None
+        self.page.refresh()
+        self.page.load(st["tracked"], view="colour")
+        self.page.pane.setCurrentIndex(1)
+        self.app.status("Saved. Your approved changes are shown as tracked changes - check them and click "
+                        "'Approve final' when ready.")

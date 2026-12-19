@@ -590,6 +590,8 @@ class ConnectorsPage(_Page):
         lf.addRow("Premium user", self.lt_user)
         lf.addRow("Premium API key", self.lt_key)
         cv.addLayout(lf)
+        from .grammarpacks import GrammarPacks
+        cv.addWidget(GrammarPacks(self.app))
         self.blt = _btn("Check grammar and style", self.lt_go, True)
         self.blt_apply = _btn("Apply ticked suggestions as tracked changes", self.lt_apply)
         cv.addLayout(_row(_btn("Save settings", self.lt_save), self.blt, self.blt_apply))

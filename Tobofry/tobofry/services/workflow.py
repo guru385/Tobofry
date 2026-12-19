@@ -178,7 +178,8 @@ class Workflow:
         return f"({EV.surname(rec)}, {rec.get('year') or 'n.d.'})"
 
     # ------------------------------------------------------------------ main
-    def run(self) -> Path:
+    def prepare(self):
+        """Set up the working copy and the change tracker (also used by the guided review)."""
         stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         safe = re.sub(r"[^A-Za-z0-9 _.-]", "_", self.input.stem)[:60]
         self.out = self.out_root / f"{safe}_workflow_{stamp}"
@@ -209,6 +210,11 @@ class Workflow:
         self.emit("doctype", doc_type=dt, name=G.DOC_TYPES[dt], guideline=self.guideline)
         self.log(f"{len(paras)} paragraphs; citation style in the text: {self.cite_style}; checklist: {self.guideline}.")
 
+        return self
+
+    def run(self) -> Path:
+        self.prepare()
+        dt = self.doc_type
         order = [k for k, _, _ in STEPS]
         for k, step in enumerate(order, 1):
             self.check()
@@ -257,8 +263,7 @@ class Workflow:
             self.check()
             body = self._body_slots()
             texts = [s.text for _, s in body]
-            ck = L.Checker(user_words, variety=variety)
-            issues = ck.check(texts)
+            issues = L.full_check(texts, user_words, variety, self.cfg.get("use_languagetool", True), log=self.log)
             by = {}
             for it in issues:
                 if not it.replacements:
@@ -269,29 +274,38 @@ class Workflow:
             props = []
             for pi, its in by.items():
                 slot = body[pi][1]
-                t = slot.text
-                # one proposal per type of change, so the colours stay meaningful
+                t0 = slot.text
+                # choose non-overlapping fixes on the ORIGINAL text first (longest/most important wins)
+                chosen = []
+                for it in sorted(its, key=lambda i: (i.start, -(i.end - i.start))):
+                    rep = it.replacements[0]
+                    frag = t0[it.start:it.end]
+                    if NUM_RX.findall(frag) != NUM_RX.findall(rep):
+                        continue                         # never change numbers
+                    if chosen and it.start < chosen[-1].end:
+                        continue                         # overlaps an earlier fix: skip (no stacked edits)
+                    chosen.append(it)
+                # then apply them type by type, shifting positions by what earlier types changed
+                applied = []                             # (orig_start, orig_end, delta)
+                cur = t0
                 for typ in ("spelling", "grammar", "style"):
-                    group = [i for i in its if lang_type(i.category) == typ]
+                    group = [i for i in chosen if lang_type(i.category) == typ]
                     if not group:
                         continue
-                    new, last = t, None
+                    new = cur
                     for it in sorted(group, key=lambda i: -i.start):
-                        if last is not None and it.end > last:
-                            continue
-                        rep = it.replacements[0]
-                        frag = new[it.start:it.end]
-                        if NUM_RX.search(frag) and NUM_RX.findall(frag) != NUM_RX.findall(rep):
-                            continue                         # never change numbers
-                        new = new[:it.start] + rep + new[it.end:]
-                        last = it.start
-                    new = _tidy(t, new)
-                    if new != t:
+                        shift = sum(d for (a, b, d) in applied if b <= it.start)
+                        a, b = it.start + shift, it.end + shift
+                        new = new[:a] + it.replacements[0] + new[b:]
+                    for it in group:
+                        applied.append((it.start, it.end, len(it.replacements[0]) - (it.end - it.start)))
+                    new = _tidy(cur, new)
+                    if new != cur:
                         reasons = "; ".join(sorted({f"{i.category}: {i.message}" for i in group}))[:400]
-                        alts = {t[i.start:i.end]: i.replacements[:4] for i in group}
-                        props.append({"step": "word", "type": typ, "slot": slot, "action": "replace", "before": t,
+                        alts = {t0[i.start:i.end]: i.replacements[:4] for i in group}
+                        props.append({"step": "word", "type": typ, "slot": slot, "action": "replace", "before": cur,
                                       "after": new, "reason": reasons, "alternatives": alts})
-                        t = new
+                        cur = new
             got = self._decide("word", props)
             n = self._apply("word", got)
             total += n

@@ -185,3 +185,49 @@ def test_workflow_continues_after_ai_limit(tmp_path):
     out = wf.run()
     assert wf.client is None and any(e["kind"] == "ai_limit" for e in evs)
     assert (out / "workflow.json").exists() and wf.tracker.counts().get("spelling")      # offline steps still ran
+
+
+def test_guided_review_panel(env, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+    from tobofry.ui.main_window import MainWindow
+    app = QApplication.instance() or QApplication([])
+    msgs = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: msgs.append(a[2]) or QMessageBox.StandardButton.Ok)
+    w = MainWindow(offline=True)
+    w.cfg["provider"] = "No AI (checks only)"
+    w.cfg["use_languagetool"] = False
+    dp = w.pages["document"]
+    # buttons say why they do nothing when there is no document
+    for fn in (dp.accept, dp.next, dp.save_version, dp.new_comment):
+        fn()
+    assert len(msgs) >= 4 and "Open a document" in msgs[0]
+    w.add_files([str(make_ms(env / "Manuscript.docx"))])
+    w.goto("document")
+    gp = dp.guided
+    gp.auto_clarity.setChecked(False)
+    gp.start()
+    assert gp.g is not None and "Sentence 1 of" in gp.where.text()
+    # walk until a sentence has word suggestions, approve them all
+    for _ in range(30):
+        if any(i.get("proposal") is not None for i in gp.items):
+            break
+        gp.move(1)
+    n = len(gp.items)
+    gp.approve_words()
+    assert gp.g.approved >= 1 and len(gp.items) < n or gp.g.approved >= 1
+    # your own edit of a sentence
+    monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *a, **k: ("A sentence I wrote myself here.", True))
+    gp.edit_myself()
+    assert "A sentence I wrote myself here." in " ".join(gp.g.tracker.texts())
+    gp.finish()
+    for _ in range(5):
+        app.processEvents()
+    assert "workflow" in str(dp.path) and dp.changes and any(c.type == "manual" for c in dp.changes)
+    # Edit... on a suggestion: accept with your own wording
+    row = next(i for i, c in enumerate(dp.changes) if c.kind in ("replace", "ins") and c.after.strip())
+    dp.slist.setCurrentRow(row)
+    monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *a, **k: ("MYWORD", True))
+    dp.edit_change()
+    assert dp.decisions[dp.changes[row].id] == ("edit", "MYWORD")
+    assert "MYWORD" in dp.view.toPlainText()

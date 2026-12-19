@@ -354,6 +354,19 @@ BINOMIAL_END = re.compile(r"(a|us|um|is|ae|ii|i|ensis|oides|ica|icum|icus|ii|ium
 
 
 # ======================================================================= the checker
+COMPOUND_ADJ = [r"debris free", r"high value", r"low cost", r"high cost", r"long term", r"short term", r"well known",
+                r"real time", r"large scale", r"small scale", r"full scale", r"end of life", r"cost effective",
+                r"time consuming", r"evidence based", r"peer reviewed", r"user friendly", r"eco friendly",
+                r"high resolution", r"low resolution", r"high quality", r"low income", r"high income", r"middle income",
+                r"state of the art", r"open access", r"multi drug resistant", r"drug resistant", r"well established",
+                r"high risk", r"low risk", r"high speed", r"low earth orbit" r"(?!x)", r"zero waste", r"carbon neutral",
+                r"single use", r"dose dependent", r"time dependent", r"cross sectional", r"double blind", r"placebo controlled",
+                r"population based", r"hospital based", r"community based", r"web based", r"cloud based"]
+COMPOUND_ADJ = [c for c in COMPOUND_ADJ if "(?!x)" not in c]
+NOT_NOUN_AFTER = {"and", "or", "to", "of", "in", "on", "at", "for", "by", "with", "is", "are", "was", "were", "be", "been",
+                  "the", "a", "an", "than", "as", "that", "which", "but", "if", "so", "when", "while", "it", "they"}
+
+
 class Checker:
     def __init__(self, user_words=(), variety="auto", categories=None, long_sentence=35):
         self.user = {w.lower() for w in user_words}
@@ -439,6 +452,23 @@ class Checker:
             add(m.start(), m.end(), "Punctuation", "No space before punctuation.", [m.group(1)], "space_before_punct")
         for m in re.finditer(r"([,;:])(?=[A-Za-z])", t):
             add(m.start(), m.end(), "Punctuation", "Add a space after punctuation.", [m.group(1) + " "], "space_after")
+        # a full stop with no space before the next sentence: "time.Its" (not e.g., URLs, file names, initials)
+        for m in re.finditer(r"(?<![A-Za-z.])([a-z]{2,})\.([A-Z][a-z]{1,})\b", t):
+            ctx = t[max(0, m.start() - 12): m.end() + 12]
+            if re.search(r"https?:|www\.|@|\.(com|org|net|in|gov|edu|pdf|docx?)\b", ctx, re.I) or \
+                    m.group(1) in ("al", "fig", "eq", "vs", "spp", "sp", "ca", "cf", "etc", "approx", "no"):
+                continue
+            a = m.start() + len(m.group(1))
+            add(a, a + 1, "Punctuation", "Add a space after the full stop.", [". "], "space_after_stop")
+        # hyphen in common compound adjectives before a noun: "debris free missions" -> "debris-free missions"
+        for m in re.finditer(r"\b(" + "|".join(COMPOUND_ADJ) + r")\s+(?=([a-z][a-z-]+))", t, re.I):
+            nxt = m.group(2).lower()
+            if nxt in NOT_NOUN_AFTER:
+                continue
+            words = m.group(1)
+            add(m.start(), m.start() + len(words), "Grammar",
+                f"Join '{words}' with a hyphen when it describes the noun that follows.",
+                [re.sub(r"\s+", "-", words)], "compound_hyphen")
         for m in re.finditer(r"(?<![\d.])\b(\d+(?:\.\d+)?)(mg|g|kg|ml|mL|L|µL|μL|µg|μg|ng|mm|cm|nm|µm|μm|m|h|min|s|°C|mM|µM|μM|nM|M|Hz|kDa|bp|kb|rpm)\b", t):
             add(m.start(), m.end(), "Numbers & units", "Put a space between a number and its unit.",
                 [f"{m.group(1)} {m.group(2)}"], "unit_space")
@@ -474,6 +504,12 @@ class Checker:
                 a, b = s0 + m.start(2), s0 + m.end(2)
                 add(a, b, "Grammar", f"Subject and verb do not agree: '{m.group(1)}' is singular.",
                     [fix_s[m.group(2)]], "agree_sing")
+            for mm in re.finditer(rf"(?<!\bof )\b(?:the|these|those|our|all|both)\s+(?:[a-z-]+\s+)?{plur}\s+(has|was|is)\b", sent):
+                if s0 + mm.start() == s0 or not mm.start():
+                    continue                       # sentence start: handled below
+                a, b = s0 + mm.start(2), s0 + mm.end(2)
+                add(a, b, "Grammar", f"Subject and verb do not agree: '{mm.group(1)}' is plural.",
+                    [fix_p[mm.group(2)]], "agree_plur")
             m = re.match(rf"\s*(?:(?:The|These|Those|Our|All|Both|Most|Many|Some)\s+)?(?:[A-Za-z-]+\s+){{0,2}}{plur}\s+(has|was|is)\b", sent)
             if m and not re.search(r"\b(of|each|every)\b", sent[:m.start(2)]):
                 a, b = s0 + m.start(2), s0 + m.end(2)
@@ -531,6 +567,12 @@ class Checker:
                     self._variety(add, m, w, variety)
                 continue
             cand = [c for c in spell_candidates(w.lower()) if word_freq(c) > 2e-7][:4]
+            if w[:1].isupper():
+                # a capitalised word may be a name (Kumar, Iridium): point it out, never change it automatically
+                if cand and word_freq(cand[0]) > 1e-5 and len(w) > 3:
+                    add(m.start(), m.end(), "Spelling", f"Check the spelling of '{w}' (if it is a name, ignore this). "
+                        f"Did you mean '{_match_case(w, cand[0])}'?", [], "spelling_name")
+                continue
             add(m.start(), m.end(), "Spelling", f"Possible spelling mistake: '{w}'. Add it to your dictionary if correct.",
                 [_match_case(w, c) for c in cand if c != w.lower()], "spelling")
         return out
@@ -707,3 +749,38 @@ def apply_to_text(text: str, issues: list[Issue]) -> str:
     for it in sorted([i for i in issues if i.status in ("approved", "edited")], key=lambda i: -i.start):
         text = text[:it.start] + it.chosen + text[it.end:]
     return text
+
+
+def full_check(paras, user_words=(), variety="auto", use_languagetool=True, log=None):
+    """Tobofry's own rules plus LanguageTool (if its offline pack is installed). Duplicates and LanguageTool spelling
+    alarms on scientific terms Tobofry knows are dropped. Returns Issue objects."""
+    ck = Checker(set(user_words), variety=variety)
+    own = ck.check(paras)
+    if not use_languagetool:
+        return own
+    try:
+        from . import ltpack
+        if not ltpack.installed():
+            return own
+        ltpack.start()
+        v = ck.variety if ck.variety in ("UK", "US") else ck._detect_variety(" ".join(paras))
+        lang = "en-GB" if v == "UK" else "en-US"
+        lt = ltpack.check_paragraphs(paras, lang)
+    except Exception as e:  # noqa: BLE001 - LanguageTool is optional
+        if log:
+            log(f"LanguageTool not used ({e}); Tobofry's own rules only.")
+        return own
+    taken = {}
+    for i in own:
+        taken.setdefault(i.para, []).append((i.start, i.end))
+    out = list(own)
+    for i in lt:
+        frag = paras[i.para][i.start:i.end]
+        if i.category == "Spelling" and frag and all(ck.known(x) for x in re.split(r"[-']", frag) if x):
+            continue                                     # a science term or name Tobofry recognises
+        if i.category == "Spelling" and frag[:1].isupper():
+            i.replacements = []                          # never change a name automatically
+        if any(not (i.end <= a or i.start >= b) for a, b in taken.get(i.para, [])):
+            continue                                     # the same place is already covered
+        out.append(i)
+    return out

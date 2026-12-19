@@ -38,6 +38,7 @@ class Change:
     after: str = ""
     context: str = ""
     els: list = field(default_factory=list, repr=False)   # the w:ins / w:del elements (live document only)
+    near: str = ""               # text just before the change (to describe spaces and punctuation)
 
 
 def _text(el, deleted=False):
@@ -58,6 +59,12 @@ def _para_mark(p, tag):
         return None
     rpr = ppr.find(W + "rPr")
     return rpr.find(W + tag) if rpr is not None else None
+
+
+def _before(kids, k):
+    """Up to 40 characters of the text just before a change (what the reader sees there), for its description."""
+    t = "".join(_text(x) for x in kids[max(0, k - 6):k] if x.tag != W + "del")
+    return t[-40:]
 
 
 def collect(doc) -> list[Change]:
@@ -89,11 +96,13 @@ def collect(doc) -> list[Change]:
                     kids[k + 1].get(W + "author", "") == a:
                 nxt = kids[k + 1]
                 out.append(Change(len(out), pi, "replace", a, type_of(a), _text(node), _text(nxt), "", [node, nxt]))
+                out[-1].near = _before(kids, k)
                 k += 2
                 continue
             kind = "ins" if node.tag == W + "ins" else "del"
             out.append(Change(len(out), pi, kind, a, type_of(a), _text(node) if kind == "del" else "",
                               _text(node) if kind == "ins" else "", "", [node]))
+            out[-1].near = _before(kids, k)
             k += 1
     texts = None
     for c in out:
@@ -137,6 +146,32 @@ def _accept(c: Change):
                     p.getparent().remove(p)          # a paragraph removed as a whole disappears
 
 
+def _edit(c: Change, text: str):
+    """Accept a change with your own wording in place of the inserted text."""
+    ins = [el for el in c.els if el.tag == W + "ins" and el.getparent() is not None and el.getparent().tag != W + "rPr"]
+    if not ins:
+        return False
+    first = ins[0]
+    runs = [r for r in first.iter(W + "r")]
+    keep = runs[0] if runs else None
+    for r in runs[1:]:
+        r.getparent().remove(r)
+    for el in ins[1:]:
+        el.getparent().remove(el)
+    if keep is not None:
+        for t in list(keep):
+            if t.tag in (W + "t", W + "tab", W + "br", W + "delText"):
+                keep.remove(t)
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        t = OxmlElement("w:t")
+        t.set(qn("xml:space"), "preserve")
+        t.text = text
+        keep.append(t)
+    _accept(c)
+    return True
+
+
 def _reject(c: Change):
     for el in c.els:
         if el.getparent() is None:
@@ -166,6 +201,10 @@ def apply(src, out, decisions: dict, rest: str | None = None) -> dict:
     n = {"accepted": 0, "rejected": 0, "kept": 0}
     for c in reversed(ch):                       # from the end, so element positions stay valid
         d = decisions.get(c.id, rest)
+        if isinstance(d, tuple) and d and d[0] == "edit":
+            if _edit(c, d[1]):
+                n["accepted"] += 1
+            continue
         if d == "accept":
             _accept(c)
             n["accepted"] += 1
@@ -253,6 +292,12 @@ def render(path, mode="colour", decisions: dict | None = None, current: int | No
                 shown = _show(k.tag, c, mode, decisions)
                 if shown is None:
                     continue
+                d = decisions.get(c.id) if c is not None else None
+                if isinstance(d, tuple) and k.tag == W + "ins":
+                    if c.els and k is not [e for e in c.els if e.tag == W + "ins"][0]:
+                        continue
+                    segs.append(f"<span style='background:#cfd8dc'>{html.escape(d[1])}</span>")
+                    continue
                 inner = _runs_html(k, deleted=(k.tag == W + "del" and shown != "plain"))
                 if shown == "plain":
                     segs.append(inner)
@@ -286,6 +331,8 @@ def render(path, mode="colour", decisions: dict | None = None, current: int | No
 def _show(tag, c, mode, decisions):
     """None = hide, 'plain' = normal text, 'mark' = show as a change."""
     d = decisions.get(c.id) if c is not None else None
+    if isinstance(d, tuple):
+        d = "accept"
     is_ins = tag == W + "ins"
     if d == "accept" or mode == "final":
         return "plain" if is_ins else None
@@ -324,3 +371,26 @@ def _mark(tag, c, inner, mode, current):
     if tag == W + "ins":
         return f"{anchor}<span style='background:#{bg};color:#{col};{outline}'>{inner}</span>"
     return f"{anchor}<span style='background:#{bg};color:#{col};text-decoration:line-through;{outline}'>{inner}</span>"
+
+
+def edit_paragraph(src, out, para_index: int, new_text: str, decisions: dict | None = None,
+                   label: str = "manual"):
+    """Your own edit of one paragraph, saved as a tracked change (other paragraphs and their changes untouched)."""
+    import tempfile
+    from docx import Document
+    from .tracker import ChangeTracker
+    tmp = Path(tempfile.mkdtemp()) / "base.docx"
+    apply(src, tmp, decisions or {})
+    doc = Document(str(tmp))
+    ch = collect(doc)
+    para_changes = {c.id: "accept" for c in ch if c.para == para_index}
+    if para_changes:
+        apply(tmp, tmp, para_changes)
+        doc = Document(str(tmp))
+    texts = [p.text for p in doc.paragraphs]
+    tr = ChangeTracker(texts)
+    if para_index >= len(tr.slots):
+        raise ValueError("No such paragraph.")
+    tr.set_text(tr.slots[para_index], new_text, label, "Your edit", "Edited in Tobofry")
+    tr.write_docx(tmp, out, "tracked")
+    return out

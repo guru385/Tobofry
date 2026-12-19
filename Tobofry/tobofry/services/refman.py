@@ -90,7 +90,10 @@ def find_reference_list(texts: list[str]) -> tuple[int | None, list[int]]:
             continue
         if len(t) < 70 and END_HEAD.match(t):
             break
-        if len(t) > 15:
+        looks_ref = bool(re.search(r"\b(19|20)\d{2}[a-z]?\b|doi|et al|\bvol\b|pp\.|\d+\s*[:(]\s*\d+|https?://", t, re.I))
+        if len(t) > 15 and not looks_ref and entries:
+            break                        # ordinary text after the list (appendix, legends): never a reference
+        if len(t) > 15 and looks_ref:
             entries.append(i)
     return head, entries
 
@@ -189,6 +192,11 @@ def process(texts: list[str], target_style: str | None = None, new_refs: list[di
     body_end = head if head is not None else len(texts)
     body_idx = list(range(body_end))
     src = body_style([texts[i] for i in body_idx])
+    numbered = sum(1 for i in idxs if NUM_PREFIX.match(texts[i] or ""))
+    if idxs and numbered >= 0.6 * len(idxs):
+        src = "numeric"                  # a numbered reference list decides it, whatever a few (Name, year) say
+    elif idxs and numbered == 0 and src == "numeric" and not NUM_GROUP.search("\n".join(texts[i] for i in body_idx)):
+        src = "author-date"
     if refs is None:
         refs = parse(texts, idxs, verify=verify, email=email, log=log, offline=offline, progress=progress)
     # numbers: as printed, else position
@@ -249,6 +257,12 @@ def process(texts: list[str], target_style: str | None = None, new_refs: list[di
                     r.first = min(r.first, counter)
                     if r not in order:
                         order.append(r)
+    uncited = [r for r in refs if not r.deleted and not r.cited and not r.new]
+    if uncited and len(uncited) > max(3, 0.2 * len([r for r in refs if not r.new])):
+        notes.append(f"{len(uncited)} of {len(refs)} references could not be matched to citations in the text, so the "
+                     "matching may be unreliable (mixed citation styles?). To be safe, no reference was removed - "
+                     "check the list yourself.")
+        keep_uncited = True
     removed = [r for r in refs if r.deleted or (not r.cited and not keep_uncited)]
     kept = [r for r in refs if r not in removed]
     if tgt_fmt == "author-date":

@@ -351,8 +351,8 @@ class MainWindow(QMainWindow):
         hlp = r.add_tab("Help")
         r.add_group(hlp, "Tobofry", [
             ("settings", "Settings", "SP_FileDialogDetailedView", lambda: self.goto("settings"), "Settings & Security"),
-            ("update", "Check for\nupdates", "SP_BrowserReload", lambda: threading.Thread(
-                target=self._check_update, args=(False,), daemon=True).start(), "Check GitHub for a newer version"),
+            ("update", "Check for\nupdates", "SP_BrowserReload", lambda: self.word_action("update"),
+             "Check GitHub for a newer version"),
             ("about", "About", "SP_MessageBoxQuestion", self._about, "About Tobofry")])
 
     # ------------------------------------------------------------------ navigation
@@ -394,6 +394,7 @@ class MainWindow(QMainWindow):
             pg.refresh()
             pg.prepare_submission()
         elif name == "update":
+            self.status("Checking GitHub for a newer Tobofry...")
             threading.Thread(target=self._check_update, args=(False,), daemon=True).start()
 
     def set_layout(self, layout):
@@ -419,6 +420,12 @@ class MainWindow(QMainWindow):
     def _doc_view(self, mode):
         self.goto("document")
         dp = self.pages["document"]
+        if not dp.path:
+            dp._need(changes=False)
+            return
+        if not dp.changes:
+            self.status("This document has no tracked changes, so all four views look the same. Start a revision "
+                        "or the Guided review to get suggestions.")
         dp.view_cb.setCurrentIndex([k for k, _ in wordshell.VIEWS].index(mode))
 
     def _build_word_ribbon(self):

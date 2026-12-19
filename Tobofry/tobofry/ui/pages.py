@@ -752,6 +752,9 @@ class SettingsPage(QWidget):
         tb.clicked.connect(self._test)
         af.addRow("", tb)
         lv.addWidget(ai)
+        from .grammarpacks import GrammarPacks
+        self.gpacks = GrammarPacks(self.app)
+        lv.addWidget(self.gpacks)
         lit = QGroupBox("Literature and safety")
         lf = QFormLayout(lit)
         self.email = QLineEdit(cfg["contact_email"])
