@@ -1,0 +1,160 @@
+name: Build and publish Tobofry.exe
+
+# Runs by itself on every change you commit to the main branch (no tag needed),
+# and from the "Run workflow" button. Each successful run publishes a new release,
+# numbered automatically (0.2.1, 0.2.2, ...), which installed copies pick up as an update.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Tobofry/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tobofry-release
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 110            # a stuck run stops instead of running six hours (the first dictionary build of a month takes longer)
+    defaults:
+      run:
+        working-directory: Tobofry      # the app files are inside the Tobofry folder of this repository
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller pytest pytest-timeout
+
+      - name: Set version number and update source
+        id: ver
+        shell: python
+        env:
+          RUN: ${{ github.run_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          import os, re
+          p = "tobofry/version.py"
+          s = open(p, encoding="utf-8").read()
+          base = re.search(r'__version__ = "(\d+)\.(\d+)', s)
+          v = f"{base.group(1)}.{base.group(2)}.{os.environ['RUN']}"
+          s = re.sub(r'__version__ = ".*"', f'__version__ = "{v}"', s)
+          s = re.sub(r'DEFAULT_UPDATE_REPO = ".*"', f'DEFAULT_UPDATE_REPO = "{os.environ["REPO"]}"', s)
+          open(p, "w", encoding="utf-8").write(s)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"version={v}\n")
+          print("Version", v)
+
+      - name: Run tests (headless)
+        timeout-minutes: 25
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q -p no:cacheprovider --timeout=600 --timeout-method=thread
+
+      - name: Month for the research dictionary
+        id: month
+        shell: bash
+        run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse this month's research dictionary
+        id: rdcache
+        uses: actions/cache@v4
+        with:
+          path: Tobofry/tobofry/data/research_dict.db.gz
+          key: research-dict-${{ hashFiles('Tobofry/tools/build_research_dict.py') }}-${{ steps.month.outputs.month }}
+
+      - name: Build the research dictionary (SPECIALIST, MeSH, GO and other ontologies, NCBI Taxonomy, OpenAlex)
+        if: steps.rdcache.outputs.cache-hit != 'true'
+        continue-on-error: true         # a source being down never stops a release; the program then uses built-in lists
+        timeout-minutes: 40
+        run: python tools/build_research_dict.py --out tobofry/data/research_dict.db.gz
+
+      - name: Check the research dictionary
+        continue-on-error: true
+        run: python tools/check_research_dict.py
+
+      - name: Reuse the voice model
+        id: voicecache
+        uses: actions/cache@v4
+        with:
+          path: Tobofry/tobofry/data/voice
+          key: vosk-model-small-en-in-0.4
+
+      - name: Voice model (Vosk, Indian English, Apache 2.0)
+        if: steps.voicecache.outputs.cache-hit != 'true'
+        continue-on-error: true          # without it the app offers a one-click download instead
+        shell: bash
+        run: |
+          mkdir -p tobofry/data/voice
+          f=tobofry/data/voice/vosk-model-small-en-in-0.4.zip
+          curl -fsSL --retry 3 -o "$f" https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip || { rm -rf tobofry/data/voice; exit 1; }
+          python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); sys.exit(z.testzip() is not None)" "$f" || { rm -rf tobofry/data/voice; exit 1; }
+          echo "voice model ok"
+
+      - name: Write exe details (creator Dr. Gurumurthy)
+        run: python make_version_file.py version_info.txt
+
+      - name: Build Tobofry.exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed --name Tobofry
+          --icon assets/tobofry.ico --version-file version_info.txt
+          --add-data "tobofry/core/default_prompt.md;tobofry/core"
+          --add-data "tobofry/core/prompt_tobofry_master.md;tobofry/core"
+          --add-data "assets;assets" --add-data "tobofry/data;tobofry/data" --collect-data spellchecker --hidden-import nltk.corpus.reader.wordnet
+          --collect-data docx --collect-data pptx
+          --hidden-import keyring.backends.Windows
+          --collect-all vosk --hidden-import PySide6.QtTextToSpeech --hidden-import PySide6.QtMultimedia
+          --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.Qt3DCore
+          run_tobofry.py
+
+      - name: Smoke test the .exe (starts, then closes)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\Tobofry.exe -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { throw "Tobofry.exe exited early with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "Tobofry.exe started and stayed running."
+
+      - name: Build the installer (Tobofry-Setup.exe)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer\Tobofry.iss
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash dist\Tobofry.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  Tobofry.exe" | Out-File -Encoding ascii dist\Tobofry.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tobofry-${{ steps.ver.outputs.version }}
+          path: Tobofry/dist/*
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: Tobofry ${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            Tobofry/dist/Tobofry.exe
+            Tobofry/dist/Tobofry.exe.sha256
+            Tobofry/dist/Tobofry-Setup.exe
