@@ -24,6 +24,7 @@ env:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 110            # a stuck run stops instead of running six hours (the first dictionary build of a month takes longer)
     defaults:
       run:
         working-directory: Tobofry      # the app files are inside the Tobofry folder of this repository
@@ -35,7 +36,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt pyinstaller pytest
+        run: python -m pip install -r requirements.txt pyinstaller pytest pytest-timeout
 
       - name: Set version number and update source
         id: ver
@@ -57,9 +58,50 @@ jobs:
           print("Version", v)
 
       - name: Run tests (headless)
+        timeout-minutes: 25
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q
+        run: python -m pytest -q -p no:cacheprovider --timeout=600 --timeout-method=thread
+
+      - name: Month for the research dictionary
+        id: month
+        shell: bash
+        run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse this month's research dictionary
+        id: rdcache
+        uses: actions/cache@v4
+        with:
+          path: Tobofry/tobofry/data/research_dict.db.gz
+          key: research-dict-${{ hashFiles('Tobofry/tools/build_research_dict.py') }}-${{ steps.month.outputs.month }}
+
+      - name: Build the research dictionary (SPECIALIST, MeSH, GO and other ontologies, NCBI Taxonomy, OpenAlex)
+        if: steps.rdcache.outputs.cache-hit != 'true'
+        continue-on-error: true         # a source being down never stops a release; the program then uses built-in lists
+        timeout-minutes: 40
+        run: python tools/build_research_dict.py --out tobofry/data/research_dict.db.gz
+
+      - name: Check the research dictionary
+        continue-on-error: true
+        run: python tools/check_research_dict.py
+
+      - name: Reuse the voice model
+        id: voicecache
+        uses: actions/cache@v4
+        with:
+          path: Tobofry/tobofry/data/voice
+          key: vosk-model-small-en-in-0.4
+
+      - name: Voice model (Vosk, Indian English, Apache 2.0)
+        if: steps.voicecache.outputs.cache-hit != 'true'
+        continue-on-error: true          # without it the app offers a one-click download instead
+        shell: bash
+        run: |
+          mkdir -p tobofry/data/voice
+          f=tobofry/data/voice/vosk-model-small-en-in-0.4.zip
+          curl -fsSL --retry 3 -o "$f" https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip || { rm -rf tobofry/data/voice; exit 1; }
+          python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); sys.exit(z.testzip() is not None)" "$f" || { rm -rf tobofry/data/voice; exit 1; }
+          echo "voice model ok"
 
       - name: Write exe details (creator Dr. Gurumurthy)
         run: python make_version_file.py version_info.txt
@@ -73,6 +115,7 @@ jobs:
           --add-data "assets;assets" --add-data "tobofry/data;tobofry/data" --collect-data spellchecker --hidden-import nltk.corpus.reader.wordnet
           --collect-data docx --collect-data pptx
           --hidden-import keyring.backends.Windows
+          --collect-all vosk --hidden-import PySide6.QtTextToSpeech --hidden-import PySide6.QtMultimedia
           --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.Qt3DCore
           run_tobofry.py
 
