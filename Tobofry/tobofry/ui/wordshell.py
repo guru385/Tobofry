@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
                                QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser,
                                QVBoxLayout, QWidget)
@@ -88,6 +88,10 @@ class DocumentPage(QWidget):
         self.view.setStyleSheet("QTextBrowser{background:#e9edf2;border:0}")
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._context_menu)
+        self.view.anchorClicked.connect(self._change_clicked)
+        self.view.viewport().installEventFilter(self)     # double-click a paragraph to edit it
+        self.view.setToolTip("Click a coloured change to accept, reject or edit it. Double-click a paragraph to "
+                             "edit it. Right-click for more.")
         split.addWidget(self.view)
         # task pane
         self.pane = QTabWidget()
@@ -204,8 +208,19 @@ class DocumentPage(QWidget):
                 out.append((f"v{u['version']}  {u['filename']}", u["stored_path"]))
         return out
 
+    def close_document(self):
+        """Forget the open file (it was deleted or replaced)."""
+        self.path, self.decisions, self.changes, self.cur = None, {}, [], None
+        self.view.setHtml("")
+        self.slist.clear()
+        self.nav.clear()
+
     def refresh(self):
-        cur = self.path
+        cur = self.path if self.path and os.path.exists(self.path) else None
+        if cur is None and hasattr(self.app, "current_doc"):
+            cur = self.app.current_doc()
+            if cur:
+                self.decisions, self.cur = {}, None
         self.doc_cb.blockSignals(True)
         self.doc_cb.clear()
         for label, p in self._sources():
@@ -215,6 +230,8 @@ class DocumentPage(QWidget):
         self.doc_cb.blockSignals(False)
         if cur and self.doc_cb.findData(cur) >= 0:
             self.doc_cb.setCurrentIndex(self.doc_cb.findData(cur))
+            if cur != self.path:
+                self.load(cur)
         elif self.doc_cb.count():
             self.doc_cb.setCurrentIndex(0)
             self.load(self.doc_cb.currentData())
@@ -368,45 +385,114 @@ class DocumentPage(QWidget):
             return
         cur = self.decisions.get(c.id)
         start = cur[1] if isinstance(cur, tuple) else c.after
-        text, ok = QInputDialog.getMultiLineText(self, "Edit suggestion", "Your wording:", start)
+        d = EditDialog(self, "Edit this change", start)
+        ok, text = bool(d.exec()), d.text()
         if ok and text.strip():
             self.decisions[c.id] = ("edit", text.strip())
             self.render()
             self._fill_lists()
             self.slist.setCurrentRow(min(row + 1, len(self.changes) - 1))
 
-    def edit_paragraph_at(self, pos=None):
-        """Right-click > Edit this paragraph: your own wording, saved as a tracked change."""
-        if not self._need(changes=False) or not self.app.current_pid:
+    def eventFilter(self, obj, e):
+        from PySide6.QtCore import QEvent
+        if obj is self.view.viewport() and e.type() == QEvent.Type.MouseButtonDblClick:
+            if not self.view.anchorAt(e.position().toPoint()):
+                self.edit_paragraph_at(e.position().toPoint())
+                return True
+        return super().eventFilter(obj, e)
+
+    def _change_at(self, pos):
+        href = self.view.anchorAt(pos) if pos is not None else ""
+        if href.startswith("chg:"):
+            cid = int(href[4:])
+            return next((i for i, c in enumerate(self.changes) if c.id == cid), None)
+        return None
+
+    def _change_clicked(self, url):
+        s = url.toString()
+        if not s.startswith("chg:"):
             return
+        cid = int(s[4:])
+        row = next((i for i, c in enumerate(self.changes) if c.id == cid), None)
+        if row is None:
+            return
+        self.pane.setCurrentIndex(1)
+        self.slist.setCurrentRow(row)
+        from PySide6.QtGui import QCursor
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addSection(describe_change(self.changes[row])[:80])
+        m.addAction("Accept", self.accept)
+        m.addAction("Reject", self.reject)
+        if self.changes[row].kind not in ("del", "del_para"):
+            m.addAction("Edit the wording...", self.edit_change)
+        _popup(m, QCursor.pos())
+
+    def _paragraph_at(self, pos):
+        """(paragraph number in the file with your decisions applied, its text) for a point in the page."""
+        import difflib
+        import tempfile
         cur = self.view.cursorForPosition(pos) if pos is not None else self.view.textCursor()
         block = cur.block().text().strip()
         if not block:
-            QMessageBox.information(self, "Tobofry", "Click inside a paragraph first.")
-            return
+            return None, ""
         from docx import Document
-        tmp_texts = [p.text for p in Document(str(self.path)).paragraphs]
-        # the shown paragraph (with your decisions) is matched to the file's paragraph by its words
-        import difflib
-        best = max(range(len(tmp_texts)), key=lambda i: difflib.SequenceMatcher(None, tmp_texts[i][:400],
-                                                                                 block[:400]).ratio())
-        text, ok = QInputDialog.getMultiLineText(self, "Edit paragraph", f"Paragraph {best + 1} - your wording:", block)
-        if not ok or text.strip() == block:
+        tmp = Path(tempfile.mkdtemp()) / "decided.docx"
+        TD.apply(self.path, tmp, self.decisions)
+        texts = [p.text for p in Document(str(tmp)).paragraphs]
+        best = max(range(len(texts)), key=lambda i: difflib.SequenceMatcher(None, texts[i][:400], block[:400]).ratio())
+        return best, texts[best]
+
+    def edit_paragraph_at(self, pos=None):
+        """Double-click or right-click > Edit this paragraph: your own wording, saved as a tracked change."""
+        if not self._need(changes=False):
+            return
+        if not self.app.current_pid:
+            QMessageBox.information(self, "Tobofry", "Add this file to a paper first (1 Paper > Add new version).")
+            return
+        best, text0 = self._paragraph_at(pos)
+        if best is None:
+            QMessageBox.information(self, "Tobofry", "Double-click inside a paragraph to edit it.")
+            return
+        d = EditDialog(self, f"Edit paragraph {best + 1}", text0)
+        if not d.exec() or d.text() == text0.strip():
             return
         out = self._out("edited")
-        TD.edit_paragraph(self.path, out, best, text.strip(), self.decisions)
-        self.app.db.add_upload(self.app.current_pid, out)
+        try:
+            TD.edit_paragraph(self.path, out, best, d.text(), self.decisions)
+            stored = self._store(out)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Tobofry", f"The edit could not be saved: {e}")
+            return
+        self.decisions = {}
         self.app.refresh_all()
-        self.load(self.app.db.list_uploads(self.app.current_pid)[-1]["stored_path"])
-        self.app.status("Your edit was saved as a tracked change (grey: 'Your own edits').")
+        self.load(stored)
+        self.app.status("Saved as a new version; your edit shows as a tracked change (grey: your own edits).")
 
     def _context_menu(self, pos):
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
-        m.addAction("Edit this paragraph...", lambda: self.edit_paragraph_at(pos))
-        m.addAction("Start guided review here", lambda: (self.pane.setCurrentIndex(0), self.guided.start()))
-        m.addAction("Copy", self.view.copy)
-        m.exec(self.view.mapToGlobal(pos))
+        row = self._change_at(pos)
+        if row is not None:
+            self.slist.setCurrentRow(row)
+            m.addSection(describe_change(self.changes[row])[:80])
+            m.addAction("Accept this change", self.accept)
+            m.addAction("Reject this change", self.reject)
+            if self.changes[row].kind not in ("del", "del_para"):
+                m.addAction("Edit its wording...", self.edit_change)
+            m.addSeparator()
+        m.addAction("Edit this paragraph...  (double-click)", lambda: self.edit_paragraph_at(pos))
+        m.addAction("Add a comment here...", self.new_comment)
+        m.addAction("Review from here, one by one", lambda: self.app.goto("review"))
+        m.addSeparator()
+        if self.view.textCursor().hasSelection():
+            m.addAction("Copy", self.view.copy)
+        m.addAction("Select all", self.view.selectAll)
+        if self.changes:
+            m.addSeparator()
+            m.addAction("Accept all changes", lambda: self.decide_all("accept"))
+            m.addAction("Reject all changes", lambda: self.decide_all("reject"))
+        _popup(m, self.view.viewport().mapToGlobal(pos))
 
     def decide_all(self, how):
         if not self._need():
@@ -417,6 +503,13 @@ class DocumentPage(QWidget):
                 self.decisions[c.id] = how
         self.render()
         self._fill_lists()
+
+    def _store(self, out):
+        """Saves a file as the newest version of the paper and makes it the version every screen uses."""
+        uid = self.app.db.add_upload(self.app.current_pid, out)
+        if hasattr(self.app, "set_current_version"):
+            self.app.set_current_version(uid)
+        return self.app.db.get_upload(uid)["stored_path"]
 
     def _out(self, suffix):
         p = self.app.db.get_project(self.app.current_pid)
@@ -436,11 +529,11 @@ class DocumentPage(QWidget):
             return
         out = self._out("reviewed")
         n = TD.apply(self.path, out, self.decisions)
-        self.app.db.add_upload(self.app.current_pid, out)
+        new = self._store(out)
         self.app.status(f"Saved as a new version: {n['accepted']} accepted, {n['rejected']} rejected, {n['kept']} "
                         "still tracked.")
         self.app.refresh_all()
-        new = self.app.db.list_uploads(self.app.current_pid)[-1]["stored_path"]
+        self.decisions = {}
         self.load(new)
 
     def approve(self):
@@ -456,8 +549,7 @@ class DocumentPage(QWidget):
             return
         out = self._out("approved_final")
         TD.apply(self.path, out, self.decisions, rest="accept")
-        self.app.db.add_upload(self.app.current_pid, out)
-        stored = self.app.db.list_uploads(self.app.current_pid)[-1]["stored_path"]
+        stored = self._store(out)
         wf = Path(self.path).parent / "workflow.json"
         if wf.exists():                              # a workflow result: mark that run approved too
             try:
@@ -496,9 +588,9 @@ class DocumentPage(QWidget):
         if not f or not Path(f).exists():
             QMessageBox.information(self, "Tobofry", "Click 'Edit in Word' first, make your changes in Word and save.")
             return
-        self.app.db.add_upload(self.app.current_pid, f)
+        stored = self._store(f)
         self.app.refresh_all()
-        self.load(self.app.db.list_uploads(self.app.current_pid)[-1]["stored_path"])
+        self.load(stored)
         self.app.status("Your Word edits were added as a new version.")
 
     def new_comment(self):
@@ -521,9 +613,9 @@ class DocumentPage(QWidget):
             return
         out = self._out("commented")
         TD.add_comment(self.path, out, para, text.strip())
-        self.app.db.add_upload(self.app.current_pid, out)
+        stored = self._store(out)
         self.app.refresh_all()
-        self.load(self.app.db.list_uploads(self.app.current_pid)[-1]["stored_path"])
+        self.load(stored)
         self.pane.setCurrentIndex(2)
 
     def find_next(self):
@@ -618,6 +710,8 @@ class BackstagePage(QWidget):
         self.t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.t.doubleClicked.connect(lambda *_: self.open_sel())
+        self.t.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.t.customContextMenuRequested.connect(self._file_menu)
         v.addWidget(self.t, 1)
         row = QHBoxLayout()
         row.addWidget(_btn("Open", self.open_sel, True))
@@ -701,6 +795,22 @@ class BackstagePage(QWidget):
                 self.t.setItem(i, c, QTableWidgetItem(val))
         self.t.resizeColumnToContents(0)
 
+    def _file_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        idx = self.t.indexAt(pos)
+        m = QMenu(self)
+        if idx.isValid():
+            self.t.selectRow(idx.row())
+            f = self.rows[idx.row()]["path"]
+            m.addAction("Open in Tobofry", self.open_sel)
+            m.addAction("Open in Word / its own program", lambda: open_path(f))
+            m.addAction("Show in folder", lambda: open_path(Path(f).parent))
+            m.addAction("Copy file path", lambda: __import__("PySide6.QtWidgets", fromlist=["QApplication"])
+                        .QApplication.clipboard().setText(f))
+            m.addSeparator()
+        m.addAction("Browse this PC...", self.browse)
+        _popup(m, self.t.viewport().mapToGlobal(pos))
+
     def open_sel(self):
         rows = sorted({i.row() for i in self.t.selectedIndexes()})
         if rows:
@@ -721,8 +831,10 @@ class BackstagePage(QWidget):
         ups = {u["stored_path"] for u in self.app.db.list_uploads(self.app.current_pid)} if self.app.current_pid else set()
         if f not in ups and not ("workflow" in Path(f).parts and f.lower().endswith(".docx")):
             if f.lower().endswith((".docx", ".pdf", ".txt", ".md")):
-                self.app.add_files([f])
-                f = self.app.db.list_uploads(self.app.current_pid)[-1]["stored_path"]
+                uid = self.app.add_files([f])
+                if uid is None:
+                    return
+                f = self.app.db.get_upload(uid)["stored_path"]
             else:
                 open_path(f)
                 return
@@ -765,6 +877,46 @@ class BackstagePage(QWidget):
         pr = QPrinter(QPrinter.PrinterMode.HighResolution)
         if QPrintDialog(pr, self).exec():
             dp.view.document().print_(pr)
+
+
+def _popup(menu, pos):
+    from .widgets import popup
+    return popup(menu, pos)
+
+
+class EditDialog(QDialog):
+    """A roomy editor for one paragraph or sentence (Ctrl+Enter saves, Esc cancels)."""
+
+    def __init__(self, parent, title, text):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QDialogButtonBox, QPlainTextEdit
+        from PySide6.QtGui import QFont
+        self.setWindowTitle(title)
+        self.resize(820, 420)
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel("Change the text as you like. Your edit is kept as a tracked change you can still accept "
+                           "or reject. <b>Ctrl+Enter</b> saves."))
+        self.box = QPlainTextEdit()
+        self.box.setPlainText(text.strip())
+        f = QFont("Cambria")
+        f.setPointSize(13)
+        self.box.setFont(f)
+        v.addWidget(self.box, 1)
+        self.count = QLabel("")
+        self.count.setStyleSheet("color:gray")
+        v.addWidget(self.count)
+        self.box.textChanged.connect(lambda: self.count.setText(f"{len(self.box.toPlainText().split())} words"))
+        self.box.textChanged.emit()
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        QShortcut(QKeySequence("Ctrl+Return"), self, activated=self.accept)
+        self.box.setFocus()
+
+    def text(self):
+        return " ".join(self.box.toPlainText().split())
 
 
 def _show(t, n=40):

@@ -330,9 +330,10 @@ class ProjectsPage(QWidget):
             QMessageBox.information(self, "Tobofry", "Create or select a project first.")
             return
         files, _ = pick_files(self, "Upload manuscript", "", "Manuscripts (*.docx *.pdf *.txt *.md)")
-        for f in files:
-            self.app.add_file_to_project(self.pid, f)
-        self.app.refresh_all()
+        if files:
+            if self.app.current_pid != self.pid:
+                self.app.open_project(self.pid, switch=False)
+            self.app.add_files(files)
 
     def _preview(self):
         rows = self.uploads.selectionModel().selectedRows()
@@ -374,11 +375,10 @@ class ProjectsPage(QWidget):
 
     def _del_upload(self):
         uid = self._sel_id(self.uploads)
-        if uid and self._confirm("Delete this manuscript version? The file goes to the Recycle Bin."):
-            u = self.app.db.get_upload(uid)
-            trash(u["stored_path"])
-            self.app.db.delete_upload(uid)
-            self.app.refresh_all()
+        if not uid:
+            QMessageBox.information(self, "Tobofry", "Click a version in the list first.")
+            return
+        self.app.delete_version(uid, ask=self.app.cfg.get("confirm_deletes", True))
 
     def _del_run(self):
         out = self._sel_id(self.runs)

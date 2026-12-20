@@ -227,7 +227,9 @@ def test_guided_review_panel(env, monkeypatch):
     # Edit... on a suggestion: accept with your own wording
     row = next(i for i, c in enumerate(dp.changes) if c.kind in ("replace", "ins") and c.after.strip())
     dp.slist.setCurrentRow(row)
-    monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *a, **k: ("MYWORD", True))
+    from tobofry.ui import wordshell as _ws
+    monkeypatch.setattr(_ws.EditDialog, "exec", lambda self: True)
+    monkeypatch.setattr(_ws.EditDialog, "text", lambda self: "MYWORD")
     dp.edit_change()
     assert dp.decisions[dp.changes[row].id] == ("edit", "MYWORD")
     assert "MYWORD" in dp.view.toPlainText()

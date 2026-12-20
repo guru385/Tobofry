@@ -643,7 +643,9 @@ class ConnectorsPage(_Page):
     def _import(self, new_file, old_file, box, source):
         pid = self.app.current_pid
         try:
-            self.app.db.add_upload(pid, new_file)
+            uid = self.app.db.add_upload(pid, new_file)
+            if hasattr(self.app, "set_current_version"):
+                self.app.set_current_version(uid)
         except Exception as e:
             QMessageBox.warning(self, "Tobofry", f"Could not add the file: {e}")
             return
@@ -753,7 +755,9 @@ class ConnectorsPage(_Page):
         n = con.apply_corrections(self.lt_path, out, fixes)
         if QMessageBox.question(self, "Tobofry", f"{n} changes applied as tracked changes in {out.name}. Add it as a "
                                 "new manuscript version?") == QMessageBox.StandardButton.Yes:
-            self.app.db.add_upload(p["id"], out)
+            uid = self.app.db.add_upload(p["id"], out)
+            if hasattr(self.app, "set_current_version"):
+                self.app.set_current_version(uid)
             self.app.refresh_all()
         open_path(out)
 

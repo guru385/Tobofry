@@ -1,6 +1,10 @@
 """Tobofry modules. Every module is always available: there are no phases, locks or limits."""
 
 MODULES = [
+    ("start", "Home", "Where you are and what to do next."),
+    ("papers", "My papers", "Your papers and every version of them: add, open, rename, delete."),
+    ("check", "Checks", "Similarity, integrity and a final language pass before you submit."),
+    ("tools", "More tools", "Every other tool, grouped."),
     ("document", "Document", "Your manuscript as pages: review, accept or reject changes, comments, approve."),
     ("review", "Review one by one", "One suggestion at a time - accept, edit or skip - by mouse, keyboard or voice."),
     ("home", "Home Dashboard", "Projects, alerts, tasks and progress."),

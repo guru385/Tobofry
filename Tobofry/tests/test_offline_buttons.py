@@ -88,10 +88,12 @@ def test_every_button_responds(env, monkeypatch, with_project):
     monkeypatch.setattr(QInputDialog, "getInt", lambda *a, **k: (0, False))
     monkeypatch.setattr(QDialog, "exec", lambda self: 0)
     monkeypatch.setattr(QMenu, "exec", lambda self, *a, **k: None)
+    monkeypatch.setattr(widgets, "MENU_HOOK", lambda m: None)
     from PySide6.QtPrintSupport import QPrintDialog
     monkeypatch.setattr(QPrintDialog, "exec", lambda self: 0)
     monkeypatch.setattr(widgets.os, "startfile", lambda *a, **k: None, raising=False)
-    for mod in (pages, pages2, pages3, pages4, pages5, pages6, submission, wordshell, widgets):
+    from tobofry.ui import simple as _simple
+    for mod in (pages, pages2, pages3, pages4, pages5, pages6, submission, wordshell, widgets, _simple):
         if hasattr(mod, "open_path"):
             monkeypatch.setattr(mod, "open_path", lambda *a: None)
     app = QApplication.instance() or QApplication([])

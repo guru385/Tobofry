@@ -20,7 +20,7 @@ from ..db import ProjectDB
 from ..version import APP_NAME, COPYRIGHT, CREATOR, __version__
 from .modules import MODULES
 from .pages import HomePage, ProjectsPage, SettingsPage, StudioPage
-from . import focus_review, pages2, pages3, pages4, pages5, pages6, wordshell
+from . import focus_review, simple, pages2, pages3, pages4, pages5, pages6, wordshell
 from ..services import prompts as prompt_lib
 from ..services import http as webhttp, monitor as mon, net
 from .theme import ACCENTS, stylesheet
@@ -72,6 +72,15 @@ class NewProjectDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         f.addRow(bb)
+
+
+def _why(e):
+    """A plain reason for a file error."""
+    if isinstance(e, PermissionError) or getattr(e, "winerror", None) in (5, 32, 33):
+        return "it is open in another program (for example Word) or read-only. Close it and try again."
+    if isinstance(e, FileNotFoundError):
+        return "the file no longer exists."
+    return str(e).splitlines()[0] if str(e) else type(e).__name__
 
 
 class MainWindow(QMainWindow):
@@ -143,7 +152,12 @@ class MainWindow(QMainWindow):
         cv.addWidget(tb)
         # ribbon
         self.ribbon = Ribbon()
-        self.word_mode = self.cfg.get("ui_layout", "word") == "word"
+        if not offline and not self.cfg.get("simple_layout_offered"):
+            self.cfg["ui_layout"] = "simple"           # 1.8: everyone starts with the simple layout once
+            self.cfg["simple_layout_offered"] = True
+            config.save_config(self.cfg)
+        self.simple_mode = self.cfg.get("ui_layout", "word") == "simple"
+        self.word_mode = self.cfg.get("ui_layout", "word") in ("word", "simple")
         self._build_word_ribbon() if self.word_mode else self._build_ribbon()
         self.file_btn = QPushButton("File")
         self.file_btn.setObjectName("fileButton")
@@ -151,8 +165,12 @@ class MainWindow(QMainWindow):
         self.ribbon.setCornerWidget(self.file_btn, Qt.Corner.TopLeftCorner)
         self.file_btn.setVisible(self.word_mode)
         cv.addWidget(self.ribbon)
+        # simple layout: the paper bar and the six steps
+        self.paper_bar = simple.PaperBar(self)
+        cv.addWidget(self.paper_bar)
         # project tabs
-        tabrow = QHBoxLayout()
+        self.tabrow_w = QWidget()
+        tabrow = QHBoxLayout(self.tabrow_w)
         tabrow.setContentsMargins(8, 6, 8, 0)
         self.ptabs = QTabBar()
         self.ptabs.setObjectName("projectTabs")
@@ -165,7 +183,7 @@ class MainWindow(QMainWindow):
         lab.setStyleSheet("color: gray")
         tabrow.addWidget(lab)
         tabrow.addWidget(self.ptabs, 1)
-        cv.addLayout(tabrow)
+        cv.addWidget(self.tabrow_w)
         # "back to document" bar (Word layout, when a tool is open)
         self.back_bar = QFrame()
         self.back_bar.setObjectName("backBar")
@@ -198,7 +216,8 @@ class MainWindow(QMainWindow):
             it.setData(Qt.ItemDataRole.UserRole, key)
             it.setToolTip(desc)
             self.sidebar.addItem(it)
-            pg = {"document": wordshell.DocumentPage, "review": focus_review.FocusReviewPage, "workflow": pages6.WorkflowPage, "systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
+            pg = {"start": simple.StartPage, "papers": simple.PapersPage, "check": simple.CheckPage,
+                  "tools": simple.ToolsPage, "document": wordshell.DocumentPage, "review": focus_review.FocusReviewPage, "workflow": pages6.WorkflowPage, "systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
                   "compare": pages5.ComparePage, "lab": pages5.LabToolsPage, "language": pages4.LanguagePage, "writing": pages4.WritingToolsPage, "integrity": pages4.IntegrityPage,
                   "plagiarism": pages4.PlagiarismPage, "ipmanager": pages4.IPManagerPage,
                   "connectors": pages4.ConnectorsPage, "assistant": pages3.AssistantPage, "prompts": pages3.PromptLibraryPage, "home": HomePage, "projects": ProjectsPage, "studio": StudioPage, "settings": SettingsPage,
@@ -276,11 +295,16 @@ class MainWindow(QMainWindow):
         self.mon_timer.timeout.connect(self._daily_check)
         self.mon_timer.start(30 * 60 * 1000)
         self.apply_theme(self.cfg["theme"])
+        self._hook_drops()
         if self.scale != 1.0:
             self.set_scale(self.scale, save=False)
         self.sidebar.setCurrentRow(0)
-        if self.word_mode:
+        self._apply_simple()
+        if self.simple_mode:
+            self.goto("start")
+        elif self.word_mode:
             self.sidebar.setVisible(bool(self.cfg.get("word_show_sidebar", False)))
+            self.goto("document")
         else:
             self.goto("home")
         projects = self.db.list_projects()
@@ -379,6 +403,20 @@ class MainWindow(QMainWindow):
         self._update_back_bar(key)
 
     def _update_back_bar(self, key):
+        if getattr(self, "simple_mode", False):
+            # the six steps show where you are; a tool from More tools gets a way back
+            in_steps = key in ("start", "papers", "document", "review", "references", "check", "journals", "tools")
+            self.back_bar.setVisible(not in_steps)
+            if not in_steps:
+                self.back_btn.setText("\u2039  Back to More tools")
+                try:
+                    self.back_btn.clicked.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+                self.back_btn.clicked.connect(lambda: self.goto("tools"))
+                self.back_lbl.setText(next((n for k, n, _ in MODULES if k == key), key))
+            self.paper_bar.refresh(key)
+            return
         if not getattr(self, "word_mode", False):
             self.back_bar.hide()
             return
@@ -402,10 +440,17 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self._check_update, args=(False,), daemon=True).start()
 
     def set_layout(self, layout):
-        """Switch between the Word-style layout and the classic sidebar layout (no restart needed)."""
+        """Simple (paper bar and six steps), Word-style (ribbon) or classic (sidebar); no restart needed."""
         self.cfg["ui_layout"] = layout
         config.save_config(self.cfg)
-        self.word_mode = layout == "word"
+        self.simple_mode = layout == "simple"
+        self.word_mode = layout in ("word", "simple")
+        try:
+            self.back_btn.clicked.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        self.back_btn.setText("\u2039  Back to document")
+        self.back_btn.clicked.connect(lambda: self.goto("document"))
         while self.ribbon.count():
             w = self.ribbon.widget(0)
             self.ribbon.removeTab(0)
@@ -415,7 +460,26 @@ class MainWindow(QMainWindow):
         self.file_btn.setVisible(self.word_mode)
         self.sidebar.setVisible(not self.word_mode)
         self.ribbon.set_scale(self.scale)
-        self.goto("document" if self.word_mode else "home")
+        self._apply_simple()
+        self.goto("start" if self.simple_mode else ("document" if self.word_mode else "home"))
+
+    def _apply_simple(self):
+        s = getattr(self, "simple_mode", False)
+        self.paper_bar.setVisible(s)
+        self.ribbon.setVisible(not s)
+        self.tabrow_w.setVisible(not s)
+        if s:
+            self.sidebar.setVisible(False)
+            self.back_bar.hide()
+        rp = self.pages.get("review")
+        if rp is not None:
+            rp.docpick.setVisible(not s)
+            rp.title.setVisible(not s)
+            rp.mic.setVisible(not s)
+
+    def help_simple(self):
+        from PySide6.QtWidgets import QMessageBox as _MB
+        _MB.information(self, APP_NAME, simple.help_text())
 
     def _doc_do(self, fn):
         self.goto("document")
@@ -633,8 +697,9 @@ class MainWindow(QMainWindow):
             self.ptabs.setCurrentIndex(i)
         self.current_pid = pid
         if switch:
-            self.goto("projects")
+            self.goto("papers" if getattr(self, "simple_mode", False) else "projects")
         self.refresh_all()
+        self._paper_bar_refresh()
 
     def _tab_changed(self, i):
         if i >= 0:
@@ -667,25 +732,118 @@ class MainWindow(QMainWindow):
         self.db.notify(f"Uploaded {Path(path).name} to '{self.db.get_project(pid)['name']}'.", "info", pid)
         return uid
 
-    def add_files(self, paths):
-        paths = [p for p in paths if Path(p).suffix.lower() in SUPPORTED]
+    def add_files(self, paths, new_paper=False):
+        """Adds files to the current paper as new versions (or starts a new paper). Never overwrites anything."""
+        bad = [p for p in paths if Path(p).suffix.lower() not in SUPPORTED]
+        paths = [p for p in paths if Path(p).suffix.lower() in SUPPORTED and Path(p).is_file()]
         if not paths:
-            QMessageBox.information(self, APP_NAME, "Supported files: .docx, .pdf, .txt, .md")
-            return
-        if not self.current_pid:
+            QMessageBox.information(self, APP_NAME, "Tobofry takes Word files (.docx), PDFs, .txt and .md files." +
+                                    (f"\n\nNot added: {', '.join(Path(b).name for b in bad[:5])}" if bad else ""))
+            return None
+        if new_paper or not self.current_pid:
             pid = self.db.create_project(Path(paths[0]).stem)
-            self.db.notify(f"Project '{Path(paths[0]).stem}' created from dropped file.", "info", pid)
+            self.db.notify(f"Paper '{Path(paths[0]).stem}' created from {Path(paths[0]).name}.", "info", pid)
             self.open_project(pid, switch=False)
-        uid = None
+        uid, failed = None, []
         from .library import remember
         for p in paths:
-            remember(p, "uploaded to a project")
-            uid = self.add_file_to_project(self.current_pid, p)
-        self.goto("studio")
+            try:
+                remember(p, "uploaded to a project")
+                uid = self.add_file_to_project(self.current_pid, p)
+            except Exception as e:  # noqa: BLE001
+                failed.append(f"{Path(p).name}: {_why(e)}")
+        if failed:
+            QMessageBox.warning(self, APP_NAME, "Some files could not be added:\n\n" + "\n".join(failed))
+        if uid is None:
+            return None
+        u = self.db.get_upload(uid)
+        if u["stored_path"].lower().endswith(".docx"):
+            self.set_current_version(uid)
         self.refresh_all(select_upload=uid)
+        self.status(f"Added {u['filename']} as version {u['version']} of '{self.db.get_project(self.current_pid)['name']}'.")
+        if self.cfg.get("ui_layout", "simple") in ("simple", "word") and u["stored_path"].lower().endswith(".docx"):
+            self.goto("document")
+            self.pages["document"].load(u["stored_path"])
+        elif self.cfg.get("ui_layout") == "classic":
+            self.goto("studio")
+        return uid
+
+    # ------------------------------------------------------------------ the current paper and version
+    def current_uid(self):
+        """The version every screen works on: the one you chose, else the newest Word file of the paper."""
+        pid = self.current_pid
+        if not pid:
+            return None
+        ups = self.db.list_uploads(pid)
+        chosen = (self.cfg.get("current_versions") or {}).get(str(pid))
+        if chosen and any(u["id"] == chosen for u in ups):
+            return chosen
+        docx = [u for u in ups if str(u["stored_path"]).lower().endswith(".docx") and Path(u["stored_path"]).exists()]
+        return docx[0]["id"] if docx else None
+
+    def current_doc(self):
+        uid = self.current_uid()
+        u = self.db.get_upload(uid) if uid else None
+        return u["stored_path"] if u and Path(u["stored_path"]).exists() else None
+
+    def set_current_version(self, uid):
+        u = self.db.get_upload(uid)
+        if not u:
+            return
+        cv = dict(self.cfg.get("current_versions") or {})
+        cv[str(u["project_id"])] = uid
+        self.cfg["current_versions"] = cv
+        config.save_config(self.cfg)
+        self._paper_bar_refresh()
+
+    def delete_version(self, uid, ask=True):
+        """Deletes one stored version (to the Recycle Bin). Returns True when deleted."""
+        u = self.db.get_upload(uid)
+        if not u:
+            return False
+        if ask and QMessageBox.question(
+                self, APP_NAME, f"Delete version {u['version']} ({u['filename']})?\n\nThe file goes to the Recycle "
+                "Bin, so you can still restore it from there.") != QMessageBox.StandardButton.Yes:
+            return False
+        dp = self.pages.get("document")
+        if dp is not None and dp.path and Path(dp.path) == Path(u["stored_path"]):
+            dp.close_document()
+        from ..services.trash import trash
+        try:
+            if Path(u["stored_path"]).exists():
+                trash(u["stored_path"])
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, APP_NAME, f"{u['filename']} could not be deleted: {_why(e)}")
+            return False
+        self.db.delete_upload(uid)
+        cv = dict(self.cfg.get("current_versions") or {})
+        if cv.get(str(u["project_id"])) == uid:
+            cv.pop(str(u["project_id"]))
+            self.cfg["current_versions"] = cv
+            config.save_config(self.cfg)
+        self.refresh_all()
+        self.status(f"Version {u['version']} moved to the Recycle Bin.")
+        return True
+
+    def rename_version(self, uid):
+        from PySide6.QtWidgets import QInputDialog
+        u = self.db.get_upload(uid)
+        if not u:
+            return False
+        name, ok = QInputDialog.getText(self, "Rename", "Name shown in Tobofry:", text=u["filename"])
+        if ok and name.strip():
+            self.db.rename_upload(uid, name.strip())
+            self.refresh_all()
+            return True
+        return False
+
+    def _paper_bar_refresh(self):
+        pb = getattr(self, "paper_bar", None)
+        if pb is not None:
+            pb.refresh()
 
     def pick_and_add_files(self):
-        files, _ = pick_files(self, "Choose manuscript", "", "Manuscripts (*.docx *.pdf *.txt *.md)")
+        files, _ = simple.pick_files(self, "Choose manuscript")
         if files:
             self.add_files(files)
 
@@ -1017,6 +1175,35 @@ class MainWindow(QMainWindow):
             super().keyPressEvent(e)
 
     # ------------------------------------------------------------------ drag and drop
+    def _hook_drops(self):
+        """Text boxes take drops themselves; let a Word file dropped on them be added as a paper instead."""
+        from PySide6.QtWidgets import QAbstractScrollArea, QLineEdit as _LE, QPlainTextEdit, QTextEdit
+        for wdg in self.findChildren(QTextEdit) + self.findChildren(QPlainTextEdit) + self.findChildren(_LE):
+            if not wdg.acceptDrops() or wdg.isReadOnly():
+                continue                                    # read-only boxes pass drops on to the window anyway
+            target = wdg.viewport() if isinstance(wdg, QAbstractScrollArea) else wdg
+            target.installEventFilter(self)
+
+    def eventFilter(self, obj, e):
+        from PySide6.QtCore import QEvent
+        t = e.type()
+        if t in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            try:
+                md = e.mimeData()
+                files = [u.toLocalFile() for u in md.urls()] if md is not None and md.hasUrls() else []
+            except Exception:  # noqa: BLE001
+                files = []
+            files = [f for f in files if f and f.lower().endswith(SUPPORTED)]
+            if files and obj.isWidgetType() and obj.window() is self and not getattr(obj, "own_drop", False):
+                if t == QEvent.Type.Drop:
+                    e.acceptProposedAction()
+                    from PySide6.QtCore import QTimer as _T
+                    _T.singleShot(0, lambda fs=files: self.add_files(fs))
+                else:
+                    e.acceptProposedAction()
+                return True
+        return super().eventFilter(obj, e)
+
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() and any(u.toLocalFile().lower().endswith(SUPPORTED) for u in e.mimeData().urls()):
             e.acceptProposedAction()

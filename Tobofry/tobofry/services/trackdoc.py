@@ -364,13 +364,17 @@ def _mark(tag, c, inner, mode, current):
     name, col, bg = TYPES.get(c.type if c else "manual", TYPES["manual"])
     outline = "border:2px solid #f9a825;" if (c is not None and c.id == current) else ""
     anchor = f"<a name='c{c.id}'></a>" if c is not None else ""
+    # a change is a link (chg:<id>): clicking it in Tobofry offers Accept, Reject or Edit
+    a0 = f"<a href='chg:{c.id}' style='color:#{col};text-decoration:none'>" if c is not None else ""
+    a1 = "</a>" if c is not None else ""
     if mode == "tracked":
         if tag == W + "ins":
-            return f"{anchor}<span style='color:#{col};text-decoration:underline;{outline}'>{inner}</span>"
-        return f"{anchor}<span style='color:#{col};text-decoration:line-through;{outline}'>{inner}</span>"
+            return f"{anchor}{a0}<span style='color:#{col};text-decoration:underline;{outline}'>{inner}</span>{a1}"
+        return f"{anchor}{a0}<span style='color:#{col};text-decoration:line-through;{outline}'>{inner}</span>{a1}"
     if tag == W + "ins":
-        return f"{anchor}<span style='background:#{bg};color:#{col};{outline}'>{inner}</span>"
-    return f"{anchor}<span style='background:#{bg};color:#{col};text-decoration:line-through;{outline}'>{inner}</span>"
+        return f"{anchor}{a0}<span style='background:#{bg};color:#{col};{outline}'>{inner}</span>{a1}"
+    return (f"{anchor}{a0}<span style='background:#{bg};color:#{col};text-decoration:line-through;{outline}'>{inner}"
+            f"</span>{a1}")
 
 
 def edit_paragraph(src, out, para_index: int, new_text: str, decisions: dict | None = None,

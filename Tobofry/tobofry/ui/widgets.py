@@ -138,6 +138,16 @@ def page(title, subtitle=""):
     return w, v
 
 
+MENU_HOOK = None      # tests: a function(menu) called instead of showing the menu
+
+
+def popup(menu, pos):
+    """Shows a right-click menu (tests replace it through MENU_HOOK)."""
+    if MENU_HOOK is not None:
+        return MENU_HOOK(menu)
+    return menu.exec(pos)
+
+
 def context_menu(view, actions):
     """Right-click menu on a list/table. actions: list of (label, fn) or None for a separator.
     fn receives nothing; read the current selection inside it."""
@@ -152,7 +162,7 @@ def context_menu(view, actions):
             act = QAction(a[0], m)
             act.triggered.connect(a[1])
             m.addAction(act)
-        m.exec(view.viewport().mapToGlobal(pos))
+        popup(m, view.viewport().mapToGlobal(pos))
     view.customContextMenuRequested.connect(show)
 
 

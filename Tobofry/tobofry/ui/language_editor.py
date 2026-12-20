@@ -1361,7 +1361,9 @@ class LanguageEditor(QMainWindow):
                           self.project["id"] if self.project else None, "Language Editor")
         if self.project and QMessageBox.question(self, "Tobofry", msg + "\n\nAdd it to the project as a new manuscript "
                                                  "version?") == QMessageBox.StandardButton.Yes:
-            self.app.db.add_upload(self.project["id"], out)
+            uid = self.app.db.add_upload(self.project["id"], out)
+            if hasattr(self.app, "set_current_version"):
+                self.app.set_current_version(uid)
             self.app.refresh_all()
         elif not self.project:
             QMessageBox.information(self, "Tobofry", msg + f"\n\nSaved: {out}")

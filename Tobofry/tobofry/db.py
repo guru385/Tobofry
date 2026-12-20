@@ -204,9 +204,19 @@ class ProjectDB:
     def add_upload(self, pid, src):
         src = Path(src)
         proj = self.get_project(pid)
-        n = self._one("SELECT COUNT(*) n FROM uploads WHERE project_id=?", (pid,))["n"] + 1
-        dest = Path(proj["folder"]) / "uploads" / f"v{n:02d}_{safe_name(src.stem)}{src.suffix.lower()}"
-        shutil.copy2(src, dest)
+        # next version number: one more than the highest so far (counting rows went wrong after a deletion and
+        # overwrote a newer version, or failed on Windows because stored versions are read-only)
+        n = (self._one("SELECT MAX(version) n FROM uploads WHERE project_id=?", (pid,))["n"] or 0) + 1
+        folder = Path(proj["folder"]) / "uploads"
+        folder.mkdir(parents=True, exist_ok=True)
+        while any(folder.glob(f"v{n:02d}_*")):
+            n += 1
+        dest = folder / f"v{n:02d}_{safe_name(src.stem)}{src.suffix.lower()}"
+        shutil.copyfile(src, dest)
+        try:
+            shutil.copystat(src, dest)
+        except OSError:
+            pass
         try:
             os.chmod(dest, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)  # originals are read-only
         except Exception:
@@ -445,6 +455,9 @@ class ProjectDB:
         self._x("DELETE FROM watches WHERE project_id=?", (pid,))
         self._x("DELETE FROM projects WHERE id=?", (pid,))
         self.audit("project deleted", {"project_id": pid}, None, "Project Manager")
+
+    def rename_upload(self, uid, name):
+        self._x("UPDATE uploads SET filename=? WHERE id=?", (name, uid))
 
     def delete_upload(self, uid):
         u = self.get_upload(uid)

@@ -71,6 +71,11 @@ def spoken(it):
     return it.get("reason", "")
 
 
+def _popup(menu, pos):
+    from .widgets import popup
+    return popup(menu, pos)
+
+
 class FocusReviewPage(QWidget):
     def __init__(self, app):
         super().__init__()
@@ -80,6 +85,7 @@ class FocusReviewPage(QWidget):
         self.g = None
         self.items, self.i = [], 0
         self.history = []                 # (slot, text before) for undo
+        self._src = None
         self.alts = []                    # alternatives read out (for 'use the second one')
         self.done = set()                 # suggestions already decided in this sentence
         self.loading_sentence = False
@@ -94,6 +100,14 @@ class FocusReviewPage(QWidget):
         th.setContentsMargins(24, 10, 24, 10)
         self.title = QLabel("<b style='color:#1d3f6e;font-size:13pt'>Review one by one</b>")
         th.addWidget(self.title)
+        self.views = []
+        for n, name in enumerate(("One by one", "In the page", "Checklist")):
+            b = QPushButton(name)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=n: self.set_view(k))
+            self.views.append(b)
+            th.addWidget(b)
+        th.addSpacing(10)
         self.docpick = QComboBox()
         self.docpick.setMinimumWidth(260)
         th.addWidget(self.docpick)
@@ -138,6 +152,10 @@ class FocusReviewPage(QWidget):
         self.sentence.setObjectName("sentence")
         self.sentence.setWordWrap(True)
         self.sentence.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.sentence.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.sentence.customContextMenuRequested.connect(self._sentence_menu)
+        self.sentence.setToolTip("Double-click to edit this sentence. Select a word and right-click for other words.")
+        self.sentence.mouseDoubleClickEvent = lambda e: self.edit_sentence_dialog()
         cv.addWidget(self.sentence)
         self.change = QFrame()
         self.change.setObjectName("change")
@@ -214,7 +232,15 @@ class FocusReviewPage(QWidget):
         self.heard.setStyleSheet("color:#6b7280;font-style:italic")
         mid.addWidget(self.heard)
         mid.addStretch(2)
-        v.addLayout(mid, 1)
+        from PySide6.QtWidgets import QStackedWidget
+        self.stack = QStackedWidget()
+        onew = QWidget()
+        onew.setLayout(mid)
+        self.stack.addWidget(onew)
+        self.check = ChecklistView(self)
+        self.stack.addWidget(self.check)
+        v.addWidget(self.stack, 1)
+        self._style_views(0)
         self.w = Worker(self, self._loaded, on_fail=self._load_failed)
         for key, fn in (("Return", self.accept), ("Enter", self.accept), ("Ctrl+E", self.edit_open),
                         ("Delete", self.reject), ("Ctrl+Right", self.next_sentence), ("Ctrl+Z", self.undo)):
@@ -222,6 +248,28 @@ class FocusReviewPage(QWidget):
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             sc.activated.connect(fn)
         self._show_empty()
+
+    # ------------------------------------------------------------------ views
+    def _style_views(self, k):
+        for n, b in enumerate(self.views):
+            b.setStyleSheet(PILL_ON.replace("QLabel", "QPushButton") if n == k else
+                            "QPushButton{border-radius:13px;padding:5px 14px;background:#ffffff;color:#374151;"
+                            "font-weight:600;border:1px solid #d1d5db}")
+
+    def set_view(self, k):
+        if k == 1:
+            dp = self.app.pages["document"]
+            self.app.goto("document")
+            dp.pane.setCurrentIndex(0)
+            return
+        if k == 2 and self.g is None and not self.start(quiet=True):
+            return
+        self.stack.setCurrentIndex(1 if k == 2 else 0)
+        self._style_views(k)
+        if k == 2:
+            self.check.fill()
+        else:
+            self._load_sentence() if self.g is not None else None
 
     # ------------------------------------------------------------------ documents
     def refresh(self):
@@ -235,6 +283,12 @@ class FocusReviewPage(QWidget):
         for u in reversed(docs):
             self.docpick.addItem(Path(u["stored_path"]).name, u["stored_path"])
         dp = self.app.pages.get("document")
+        if getattr(self.app, "simple_mode", False) and hasattr(self.app, "current_doc"):
+            cur = self.app.current_doc()
+            if self.g is not None and cur and self._src != cur:
+                self.g = None                     # the paper or version changed: start again on the new one
+            if cur and self.docpick.findData(cur) < 0:
+                self.docpick.addItem(Path(cur).name, cur)
         want = cur or (str(dp.path) if dp is not None and dp.path else None)
         if want:
             i = self.docpick.findData(want)
@@ -246,10 +300,13 @@ class FocusReviewPage(QWidget):
             self._show_empty()
 
     def _show_empty(self):
-        self.sentence.setText("<span style='font-family:Segoe UI,sans-serif;font-size:13pt'>Choose your manuscript "
-                              "at the top and press <b>Start</b>. Tobofry goes through it sentence by sentence and shows "
-                              "one suggestion at a time.<br><br>Keys: <b>Enter</b> accept · <b>Ctrl+E</b> edit · "
-                              "<b>Delete</b> skip · <b>F2</b> voice.</span>")
+        doc = self.docpick.currentData()
+        which = (f"<b>{html.escape(Path(doc).name)}</b>" if doc else "your manuscript")
+        self.sentence.setText("<span style='font-family:Segoe UI,sans-serif;font-size:13pt'>Press <b>Start</b> to "
+                              f"review {which} sentence by sentence, one suggestion at a time. Or choose "
+                              "<b>Checklist</b> at the top to accept all spelling or grammar fixes at once.<br><br>"
+                              "Keys: <b>Enter</b> accept · <b>Ctrl+E</b> edit · <b>Delete</b> skip · <b>Ctrl+Z</b> undo "
+                              "· <b>F2</b> voice.</span>")
         self.change.hide()
         self.b_accept.setText("Start")
         self.b_accept.setEnabled(True)
@@ -259,7 +316,7 @@ class FocusReviewPage(QWidget):
         for p in self.pills:
             p.setStyleSheet(PILL)
 
-    def start(self):
+    def start(self, quiet=False):
         if not self.app.current_pid:
             QMessageBox.information(self, "Tobofry", "Open or create a project first (Home > Projects).")
             return False
@@ -289,6 +346,7 @@ class FocusReviewPage(QWidget):
                 client = None
         self.g = GD.GuidedReview(src, Path(p["folder"]) / "workflow", dict(self.app.cfg), client, self.app.db,
                                  self.app.current_pid, log=self.app.status)
+        self._src = self.docpick.currentData()
         self.history, self.counts = [], {"accepted": 0, "skipped": 0}
         self.b_edit.show()
         self.b_skip.show()
@@ -538,6 +596,48 @@ class FocusReviewPage(QWidget):
         self.b_accept.setText("Save my wording  (Enter)")
         self.b_accept.setEnabled(True)
 
+    def edit_sentence_dialog(self):
+        if self.g is None:
+            return
+        from .wordshell import EditDialog
+        cur = self.g.current()
+        d = EditDialog(self, f"Edit sentence {cur['index']}", cur["text"])
+        if d.exec() and d.text() != cur["text"].strip():
+            before = cur["slot"].text
+            if self.g.edit_sentence(d.text()):
+                self.history.append((cur["slot"], before, None))
+                self.counts["accepted"] += 1
+            self._load_sentence()
+
+    def _sentence_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        word = self.sentence.selectedText().strip()
+        if self.g is not None:
+            m.addAction("Edit this sentence...  (double-click)", self.edit_sentence_dialog)
+            if word and len(word.split()) <= 3:
+                m.addAction(f"Other words for \u2018{word}\u2019", lambda: self.alternatives(word))
+                m.addAction(f"Meaning of \u2018{word}\u2019", lambda: self._meaning(word))
+            else:
+                m.addAction("Other words (select a word first)...", lambda: self.alternatives(""))
+            m.addAction("Clearer sentence", self.clarity)
+            m.addAction("New research on this sentence", self.research)
+            m.addAction("Read it aloud", lambda: self.app.say(self.g.current()["text"]) if self.app.voice_on() else
+                        self.app.status("Turn on voice (F2) to hear it."))
+            m.addSeparator()
+        if word:
+            m.addAction("Copy", lambda: __import__("PySide6.QtWidgets", fromlist=["QApplication"]).QApplication
+                        .clipboard().setText(word))
+        _popup(m, self.sentence.mapToGlobal(pos))
+
+    def _meaning(self, word):
+        from ..services import language as L
+        d = L.lookup(word)
+        senses = d.get("senses") or []
+        txt = "\n\n".join(f"{s['definition']}" + (f"  ({s['source']})" if s.get("source") else "")
+                            for s in senses[:4]) or "No meaning found."
+        QMessageBox.information(self, f"Meaning of {word}", txt)
+
     def edit_with(self, text):
         """Your own wording (typed or spoken) for the current suggestion, or for the whole sentence."""
         if self.g is None or not text.strip():
@@ -719,6 +819,11 @@ class FocusReviewPage(QWidget):
         self.app.db.audit("review one by one", {"folder": str(out), "approved": self.g.approved},
                           self.app.current_pid, "Document")
         self.g = None
+        try:
+            from .simple import mark
+            mark(self.app, self.app.current_pid, "review")
+        except Exception:  # noqa: BLE001
+            pass
         self.app.refresh_all()
         dp = self.app.pages["document"]
         self.app.goto("document")
@@ -809,3 +914,142 @@ class FocusReviewPage(QWidget):
         return {"screen": "Review one by one", "sentence": cur["text"] if cur else "",
                 "suggestion": spoken(it) if it else ""}
 
+
+
+class ChecklistView(QWidget):
+    """All quick fixes of the paper, grouped by type: untick what you don't want, then Accept ticked."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        from PySide6.QtWidgets import QTreeWidget
+        v = QVBoxLayout(self)
+        v.setContentsMargins(28, 18, 28, 18)
+        v.setSpacing(10)
+        self.head = QLabel("")
+        self.head.setWordWrap(True)
+        self.head.setStyleSheet("font-size:12pt")
+        v.addWidget(self.head)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Suggestion", "Why"])
+        self.tree.setColumnWidth(0, 420)
+        self.tree.setStyleSheet("QTreeWidget{background:white;border:1px solid #e5e7eb;border-radius:10px;"
+                                "font-size:10.5pt}QTreeWidget::item{padding:4px}")
+        self.tree.itemChanged.connect(self._changed)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
+        v.addWidget(self.tree, 1)
+        row = QHBoxLayout()
+        self.b_accept = QPushButton("Accept ticked fixes")
+        self.b_accept.setObjectName("accept")
+        self.b_accept.clicked.connect(self.accept_ticked)
+        row.addWidget(self.b_accept)
+        for text, fn in (("Tick all", lambda: self._tick_all(True)), ("Untick all", lambda: self._tick_all(False)),
+                         ("Go through them one by one", lambda: self.page.set_view(0)),
+                         ("Finish and save", self.page.finish)):
+            b = QPushButton(text)
+            b.setObjectName("plain")
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.items = []
+        self._busy = False
+
+    def fill(self):
+        from PySide6.QtWidgets import QTreeWidgetItem
+        g = self.page.g
+        if g is None:
+            return
+        self._busy = True
+        self.tree.clear()
+        self.items = [x for x in g.all_word_items() if x.get("proposal") is not None]
+        groups = {}
+        for x in self.items:
+            groups.setdefault(x["category"], []).append(x)
+        for cat in sorted(groups, key=lambda c: -len(groups[c])):
+            top = QTreeWidgetItem([f"{cat}  ({len(groups[cat])})", ""])
+            top.setFlags(top.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsAutoTristate)
+            top.setCheckState(0, Qt.CheckState.Checked)
+            f = top.font(0)
+            f.setBold(True)
+            top.setFont(0, f)
+            for x in groups[cat]:
+                view = self._view(x)
+                ch = QTreeWidgetItem([view, x["reason"][:160]])
+                ch.setFlags(ch.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                ch.setCheckState(0, Qt.CheckState.Checked)
+                ch.setData(0, Qt.ItemDataRole.UserRole, self.items.index(x))
+                ch.setToolTip(0, x["slot"].text[max(0, x["start"] - 60): x["end"] + 60])
+                top.addChild(ch)
+            self.tree.addTopLevelItem(top)
+        self.tree.expandAll()
+        self._busy = False
+        self._changed()
+
+    def _view(self, x):
+        import re as _re
+        t = x["slot"].text
+        o, p = x["original"], x["proposal"]
+        if len(o.strip()) <= 3:
+            left = _re.search(r"\S{0,12}\s?$", t[:x["start"]]).group(0)
+            right = _re.match(r"\S{0,12}", t[x["end"]:]).group(0)
+            o, p = left + o + right, left + p + right
+        return f"{o.strip()}  \u2192  {p.strip()}"
+
+    def _ticked(self):
+        out = []
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            for k in range(top.childCount()):
+                ch = top.child(k)
+                if ch.checkState(0) == Qt.CheckState.Checked:
+                    out.append(self.items[ch.data(0, Qt.ItemDataRole.UserRole)])
+        return out
+
+    def _changed(self, *_):
+        if self._busy:
+            return
+        n = len(self._ticked())
+        self.head.setText(f"<b>{len(self.items)} quick fixes</b> in the whole paper, grouped by type. Untick any you "
+                          "don't want (hover a line to see where it is), then <b>Accept ticked fixes</b>. Clearer "
+                          "sentences and new research are in <b>One by one</b>.")
+        self.b_accept.setText(f"Accept {n} ticked fixes")
+        self.b_accept.setEnabled(n > 0)
+
+    def _tick_all(self, on):
+        for i in range(self.tree.topLevelItemCount()):
+            self.tree.topLevelItem(i).setCheckState(0, Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def accept_ticked(self):
+        g = self.page.g
+        items = self._ticked()
+        if g is None or not items:
+            return
+        n = g.apply_many(items)
+        self.page.counts["accepted"] += n
+        self.page.app.status(f"Accepted {n} fixes. Press Finish and save when you are done.")
+        if self.page.app.voice_on():
+            self.page.app.say(f"Accepted {n} fixes.")
+        self.fill()
+
+    def _menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        it = self.tree.itemAt(pos)
+        m = QMenu(self)
+        if it is not None and it.parent() is not None:
+            x = self.items[it.data(0, Qt.ItemDataRole.UserRole)]
+            m.addAction("Accept this fix", lambda: (self.page.g.apply_many([x]), self.fill()))
+            m.addAction("Untick", lambda: it.setCheckState(0, Qt.CheckState.Unchecked))
+        if it is not None and it.parent() is None:
+            m.addAction("Accept this whole group", lambda: self._accept_group(it))
+            m.addAction("Untick this group", lambda: it.setCheckState(0, Qt.CheckState.Unchecked))
+        m.addAction("Tick all", lambda: self._tick_all(True))
+        m.addAction("Untick all", lambda: self._tick_all(False))
+        _popup(m, self.tree.viewport().mapToGlobal(pos))
+
+    def _accept_group(self, top):
+        xs = [self.items[top.child(k).data(0, Qt.ItemDataRole.UserRole)] for k in range(top.childCount())]
+        n = self.page.g.apply_many(xs)
+        self.page.counts["accepted"] += n
+        self.fill()

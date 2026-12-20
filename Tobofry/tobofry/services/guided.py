@@ -124,6 +124,32 @@ class GuidedReview:
                         "slot": cur["slot"], "editable": True})
         return out
 
+    def all_word_items(self):
+        """Every word-level suggestion in the whole document (for the checklist view)."""
+        self._refresh_units()
+        out = []
+        for slot in self.units:
+            t = slot.text
+            for i in self._issues(slot):
+                rep = i.replacements[0] if i.replacements else None
+                out.append({"id": next(_ids), "level": "word", "kind": "word", "category": i.category,
+                            "type": lang_type(i.category), "start": i.start, "end": i.end,
+                            "original": t[i.start:i.end], "proposal": rep, "alternatives": i.replacements[:6],
+                            "reason": i.message, "slot": slot, "editable": True})
+        return out
+
+    def apply_many(self, items):
+        """Applies several word fixes safely: per paragraph, from the end backwards. Returns how many were applied."""
+        n = 0
+        by_slot = {}
+        for it in items:
+            by_slot.setdefault(id(it["slot"]), []).append(it)
+        for group in by_slot.values():
+            for it in sorted(group, key=lambda x: -x["start"]):
+                if self.apply(it):
+                    n += 1
+        return n
+
     def alternatives(self, word):
         """Synonyms, antonyms, broader and narrower terms and definitions for one word (offline WordNet)."""
         try:
@@ -284,9 +310,11 @@ class GuidedReview:
             return False
         if item["original"] and t[item["start"]:item["end"]] != item["original"]:
             # the paragraph changed since the suggestion was made: find the original again
-            j = t.find(item["original"])
-            if j < 0:
+            # the paragraph changed since the suggestion was made: use the same text nearest to where it was
+            hits = [m.start() for m in re.finditer(re.escape(item["original"]), t)]
+            if not hits:
                 return False
+            j = min(hits, key=lambda h: abs(h - item["start"]))
             item["start"], item["end"] = j, j + len(item["original"])
         if item.get("refs") or "[C" in new_piece:
             new_piece = self._resolve_citations(new_piece, item.get("refs") or [])

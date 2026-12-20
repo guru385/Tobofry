@@ -54,13 +54,13 @@ def test_gui_full_workflow(env):
     w = MainWindow(offline=True)
     w.show()
     app.processEvents()
-    assert w.sidebar.count() == 31
+    assert w.sidebar.count() == 35
     # drop a manuscript with no project open -> project is created automatically
     src = env / "Biofilm manuscript.docx"
     make_docx(src)
     w.add_files([str(src)])
     assert w.current_pid and w.ptabs.count() == 1
-    assert w.stack.currentWidget() is w.scrolls["studio"]
+    assert w.stack.currentWidget() is w.scrolls["document"]      # a new Word file opens in the Document view
     # confidential project refuses a cloud provider
     w.db.update_project(w.current_pid, confidential=1)
     with pytest.raises(RuntimeError):
