@@ -20,7 +20,7 @@ from ..db import ProjectDB
 from ..version import APP_NAME, COPYRIGHT, CREATOR, __version__
 from .modules import MODULES
 from .pages import HomePage, ProjectsPage, SettingsPage, StudioPage
-from . import pages2, pages3, pages4, pages5, pages6, wordshell
+from . import focus_review, pages2, pages3, pages4, pages5, pages6, wordshell
 from ..services import prompts as prompt_lib
 from ..services import http as webhttp, monitor as mon, net
 from .theme import ACCENTS, stylesheet
@@ -198,7 +198,7 @@ class MainWindow(QMainWindow):
             it.setData(Qt.ItemDataRole.UserRole, key)
             it.setToolTip(desc)
             self.sidebar.addItem(it)
-            pg = {"document": wordshell.DocumentPage, "workflow": pages6.WorkflowPage, "systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
+            pg = {"document": wordshell.DocumentPage, "review": focus_review.FocusReviewPage, "workflow": pages6.WorkflowPage, "systematic": pages5.SystematicReviewPage, "pdflib": pages5.PDFLibraryPage,
                   "compare": pages5.ComparePage, "lab": pages5.LabToolsPage, "language": pages4.LanguagePage, "writing": pages4.WritingToolsPage, "integrity": pages4.IntegrityPage,
                   "plagiarism": pages4.PlagiarismPage, "ipmanager": pages4.IPManagerPage,
                   "connectors": pages4.ConnectorsPage, "assistant": pages3.AssistantPage, "prompts": pages3.PromptLibraryPage, "home": HomePage, "projects": ProjectsPage, "studio": StudioPage, "settings": SettingsPage,
@@ -289,6 +289,10 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         if not offline:
             QTimer.singleShot(20000, self._daily_check)
+            if self.cfg.get("voice_autostart"):
+                QTimer.singleShot(3000, self.toggle_voice)
+            from ..services import research_dict as _rd   # unpack the research dictionary once, in the background
+            threading.Thread(target=_rd.db, daemon=True).start()
         from ..services import language as _lang
         QTimer.singleShot(2500, _lang.preload)     # dictionary ready before the Language Editor is opened
         if self.cfg.get("auto_check_updates") and self.cfg.get("update_repo") and not offline:
@@ -447,6 +451,10 @@ class MainWindow(QMainWindow):
         r.add_group(home, "Tobofry", [
             ("w_wf", "Revision\nWorkflow", "SP_MediaPlay", lambda: self._doc_do("start_workflow"),
              "Word, sentence, content, literature, guideline, references - one click"),
+            ("w_one", "Review one\nby one", "SP_DialogYesButton", g("review"),
+             "One suggestion at a time: accept, edit or skip (also by voice)"),
+            ("w_voice", "Voice\n(F2)", "SP_MediaVolume", lambda: self.toggle_voice(),
+             "Talk to Tobofry: say the wake word, then e.g. 'accept it', 'read it', 'open references'"),
             ("w_lang", "Spelling &&\nGrammar", "SP_DialogApplyButton", g("language"), "Language Editor (offline)"),
             ("assistant", "AI\nAssistant", "SP_MessageBoxQuestion", g("assistant"), "Run any prompt or command"),
             ("palette", "All tools\n(Ctrl+K)", "SP_CommandLink", self.command_palette, "Find and run anything")])
@@ -456,6 +464,8 @@ class MainWindow(QMainWindow):
             ("w_int", "Integrity", "SP_MessageBoxWarning", g("integrity"), "Statistics, retractions, images"),
             ("w_plag", "Similarity\ncheck", "SP_FileDialogContentsView", g("plagiarism"), "Similarity checks")])
         r.add_group(rev, "Revision", [
+            ("w_one2", "Review one\nby one", "SP_DialogYesButton", g("review"), "One suggestion at a time"),
+            ("w_voice2", "Voice\n(F2)", "SP_MediaVolume", lambda: self.toggle_voice(), "Talk to Tobofry"),
             ("w_start", "Start\nrevision", "SP_MediaPlay", lambda: self._doc_do("start_workflow"), "Run the workflow"),
             ("w_set", "Workflow\nsettings", "SP_FileDialogDetailedView", g("workflow"), "Steps, Auto/Manual, style"),
             ("w_mon", "Live\nmonitor", "SP_DesktopIcon", lambda: self.pages["workflow"].show_monitor(),
@@ -840,10 +850,152 @@ class MainWindow(QMainWindow):
     def command_palette(self):
         pages3.CommandPalette(self).exec()
 
+    # ------------------------------------------------------------------ voice assistant
+    voice = None
+    voice_state = "off"
+
+    def voice_on(self):
+        return self.voice is not None and self.voice.state not in ("off", "error")
+
+    def toggle_voice(self):
+        from ..services import voice as V
+        if self.voice is None:
+            self.voice = V.VoiceAssistant(self.cfg, self)
+            self.voice.state_changed.connect(self._voice_state)
+            self.voice.heard.connect(self._voice_heard)
+            self.voice.partial.connect(lambda t: self.sb_proj.setText("  \u201c" + t + "\u201d"))
+            self.voice.command.connect(self._voice_command)
+        if self.voice_on():
+            self.voice.stop()
+            return
+        if not self.voice.start():
+            msg = self.voice_msg if hasattr(self, "voice_msg") else ""
+            from PySide6.QtWidgets import QMessageBox
+            if "voice model" in msg and V.engine_available():
+                if QMessageBox.question(self, "Tobofry", msg + "\n\nDownload it now (about 40 MB, one time)?") \
+                        == QMessageBox.StandardButton.Yes:
+                    self.goto("settings")
+                    box = getattr(self.pages["settings"], "voicebox", None)
+                    if box is not None:
+                        box.install()
+                return
+            QMessageBox.information(self, "Tobofry", msg or "Voice could not start.")
+            return
+        rp = self.pages.get("review")
+        if rp is not None and rp.o_voice.isChecked():
+            self.voice.review_mode = True
+        self.say(f"Voice is on. Say {self.voice.wake_words()[0]}, then your command. Say what can I say for help.")
+
+    def say(self, text):
+        if self.voice is not None and self.voice_on():
+            self.voice.say(text)
+        if text:
+            self.status(text if len(text) < 160 else text[:157] + "...")
+
+    def _voice_state(self, st, msg):
+        self.voice_state, self.voice_msg = st, msg
+        rp = self.pages.get("review")
+        if rp is not None:
+            rp.mic_state(st, msg)
+        if msg:
+            self.status(msg)
+
+    def _voice_heard(self, text):
+        rp = self.pages.get("review")
+        if rp is not None:
+            rp.show_heard(text)
+        self.status("\u201c" + text + "\u201d")
+
+    def current_page_key(self):
+        cur = self.stack.currentWidget()
+        return next((k for k, w in self.scrolls.items() if w is cur), "")
+
+    def _voice_command(self, intent):
+        """Runs a spoken command on the screen you are on, or in the app."""
+        from ..services import language as L, voice_intents as VI
+        key = self.current_page_key()
+        page = self.pages.get(key)
+        a = intent.action
+        try:
+            if a == "open":
+                self.goto(intent.text)
+                name = next((n for k, n, _ in MODULES if k == intent.text), intent.text)
+                return self.say(f"Opening {name}.")
+            if a in ("start", "finish", "accept_all", "clarity", "research", "next_study", "next_sentence",
+                     "previous_sentence", "choose", "edit", "edit_open", "undo") and key != "review" and \
+                    (a == "start" or getattr(self.pages["review"], "g", None) is not None):
+                self.goto("review")
+                page = self.pages["review"]
+                key = "review"
+            if page is not None and hasattr(page, "voice") and page.voice(intent):
+                return
+            if key == "document" and a in ("accept", "reject", "next", "previous"):
+                dp = self.pages["document"]
+                if dp.path and dp.changes:
+                    {"accept": dp.accept, "reject": dp.reject, "next": dp.next, "previous": dp.prev}[a]()
+                    row = dp.slist.currentRow()
+                    if 0 <= row < len(dp.changes):
+                        return self.say(wordshell.describe_change(dp.changes[row]))
+                    return
+            if a == "define" and intent.text:
+                d = L.lookup(intent.text)
+                sense = next(iter(d.get("senses") or []), None)
+                return self.say(f"{intent.text}: {sense['definition']}" if sense else
+                                f"I don't have a meaning for {intent.text}.")
+            if a == "alternatives" and intent.text:
+                d = L.lookup(intent.text)
+                alts = (d.get("synonyms") or [])[:6]
+                return self.say(f"Other words for {intent.text}: " + ", ".join(alts) if alts else
+                                f"I found no other words for {intent.text}.")
+            if a == "spell" and intent.text:
+                w = intent.text.split()[0]
+                return self.say(w + ": " + ", ".join(w.upper()))
+            if a == "read":
+                return self.say("Open a document or start Review one by one, and I will read it to you.")
+            if a == "chat":
+                return self._voice_chat(intent.heard)
+            if a in ("accept", "reject", "next", "previous", "edit", "choose", "undo", "finish", "clarity",
+                     "research", "accept_all", "edit_open"):
+                return self.say("Say start review, or open Review one by one, first.")
+            self.say(VI.HELP)
+        except Exception as e:  # noqa: BLE001
+            self.say(f"Sorry, that did not work: {str(e).splitlines()[0][:120]}")
+
+    def _voice_chat(self, heard):
+        """Anything that is not a command: your AI provider answers (and may do one action)."""
+        from ..services import voice_intents as VI
+        if self.cfg.get("provider") == "No AI (checks only)":
+            return self.say("I only know commands without an AI provider. Say what can I say for the list, or set an "
+                            "AI provider in Settings.")
+        try:
+            client = self.make_client()
+        except Exception:  # noqa: BLE001
+            return self.say("No AI provider is set up. Say what can I say for the commands I know.")
+        page = self.pages.get(self.current_page_key())
+        ctx = page.context() if page is not None and hasattr(page, "context") else {"screen": self.current_page_key()}
+        system, user = VI.ai_prompt(heard, ctx)
+        self.say("Let me think.")
+
+        def done(data):
+            data = data or {}
+            if data.get("say"):
+                self.say(str(data["say"]))
+            act = str(data.get("action") or "none")
+            if act not in ("none", "chat", "") and act in {a for _, a, _ in VI.RULES} | {"open"}:
+                self._voice_command(VI.Intent(act, text=str(data.get("text") or ""), heard=heard))
+
+        from ..core.providers import chat_json
+        from .pages2 import Worker
+        self._voice_worker = Worker(self.pages["settings"], done,
+                                    on_fail=lambda m: self.say("The AI did not answer: " + m[:120]))
+        self._voice_worker.start(lambda: chat_json(client, system, user))
+
     def keyPressEvent(self, e):
         from PySide6.QtCore import Qt as _Qt
         ctrl = bool(e.modifiers() & _Qt.KeyboardModifier.ControlModifier)
-        if ctrl and e.key() == _Qt.Key.Key_K:
+        if e.key() == _Qt.Key.Key_F2:
+            self.toggle_voice()
+        elif ctrl and e.key() == _Qt.Key.Key_K:
             self.command_palette()
         elif ctrl and e.key() == _Qt.Key.Key_F:
             self._global_search()
@@ -940,6 +1092,19 @@ class MainWindow(QMainWindow):
         tabs.addTab(about, "About")
         tabs.addTab(lic, "Licence")
         tabs.addTab(notices, "Third-party notices")
+        rdict = QTextBrowser()
+        try:
+            from ..services import research_dict as RD
+            rows = RD.sources()
+            rdict.setHtml("<h3>Research dictionary</h3><p>" + RD.credits_text() + "</p>" + (
+                "<table cellpadding='4'><tr><th align='left'>Source</th><th>Version</th><th>Words</th><th>Terms</th>"
+                "<th align='left'>Licence</th></tr>" + "".join(
+                    f"<tr><td>{r['name']}</td><td>{r['version']}</td><td align='right'>{r['words']:,}</td>"
+                    f"<td align='right'>{r['terms']:,}</td><td>{r['licence']}</td></tr>" for r in rows) + "</table>"
+                if rows else ""))
+        except Exception as e:  # noqa: BLE001
+            rdict.setPlainText(f"Research dictionary not available: {e}")
+        tabs.addTab(rdict, "Research dictionary")
         priv = QTextBrowser()
         priv.setPlainText(legal.PRIVACY)
         tabs.addTab(priv, "Privacy")

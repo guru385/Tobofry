@@ -39,6 +39,31 @@ available at the links given.
 | pyspellchecker (English word list) | 0.8 | MIT | Tyler Barrus | https://github.com/barrust/pyspellchecker |
 | PyInstaller bootloader | 6.x | GPL-2.0-or-later with bootloader exception | PyInstaller Development Team | https://pyinstaller.org |
 
+## Research dictionary (built into Tobofry.exe)
+Tobofry's spelling checker and dictionary include words and definitions taken from these free sources. Each source is
+downloaded from its official site when Tobofry is built. The words and definitions are reduced to word lists, names,
+definitions, synonyms and broader/narrower terms; no other changes are made. The exact version of each source is shown
+under About > Research dictionary.
+
+| Source | Licence and credit | Website |
+| --- | --- | --- |
+| SPECIALIST Lexicon | Open source, NLM SPECIALIST NLP Tools terms and conditions. Courtesy of the U.S. National Library of Medicine | https://lhncbc.nlm.nih.gov/LSG/Projects/lexicon |
+| Medical Subject Headings (MeSH) | NLM terms and conditions. Courtesy of the U.S. National Library of Medicine; this may not be the most current MeSH | https://www.nlm.nih.gov/mesh |
+| Gene Ontology | CC BY 4.0, Gene Ontology Consortium | https://geneontology.org |
+| ChEBI | CC BY 4.0, EMBL-EBI | https://www.ebi.ac.uk/chebi |
+| Uberon, PATO | CC BY 3.0, their OBO Foundry editors | https://obofoundry.org |
+| Cell Ontology, Plant Ontology, MONDO, OBI, CHMO | CC BY 4.0, their OBO Foundry editors | https://obofoundry.org |
+| Environment Ontology, Disease Ontology | CC0 | https://obofoundry.org |
+| NCBI Taxonomy | Public domain, U.S. National Center for Biotechnology Information | https://www.ncbi.nlm.nih.gov/taxonomy |
+| OpenAlex concepts | CC0, OurResearch | https://openalex.org |
+
+NLM, NCBI and the other providers do not endorse Tobofry.
+
+## Vosk speech recognition (Apache-2.0)
+Voice commands use the Vosk speech recognition toolkit and the vosk-model-small-en-in / vosk-model-small-en-us
+models by Alpha Cephei Inc., licensed under the Apache License 2.0 (https://alphacephei.com/vosk). Speech is
+recognised on your PC. Replies are spoken by the voices installed in Windows.
+
 ## Qt and PySide6 (LGPL-3.0)
 Tobofry uses Qt and PySide6 under the GNU Lesser General Public License v3. You may replace
 these libraries with modified versions. Tobofry's build script (build_exe.bat) and its

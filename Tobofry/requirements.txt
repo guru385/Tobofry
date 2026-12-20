@@ -14,3 +14,4 @@ send2trash>=1.8
 truststore>=0.9
 nltk>=3.9
 pyspellchecker>=0.8
+vosk>=0.3.45

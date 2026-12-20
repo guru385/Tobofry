@@ -41,7 +41,8 @@ def _click_all(w, seen):
     from PySide6.QtWidgets import QApplication
     errors, clicked = [], 0
     skip = {"Check for updates now", "Install", "Exit", "Delete project", "Restart", "Print...", "Edit in Word",
-            "Start the workflow", "Start revision", "Live monitor", "Open live monitor"}
+            "Start the workflow", "Start revision", "Live monitor", "Open live monitor", "Download (~40 MB)",
+            "Install grammar pack", "Install n-gram pack (~8 GB)", "Test my voice settings"}
     for key, page in w.pages.items():
         if page is None:
             continue
@@ -126,6 +127,6 @@ def test_about_shows_licence_and_notices(env, monkeypatch):
     app = QApplication.instance() or QApplication([])
     w = MainWindow(offline=True)
     w._about()
-    assert shown["tabs"] == ["About", "Licence", "Third-party notices", "Privacy"]
+    assert shown["tabs"] == ["About", "Licence", "Third-party notices", "Research dictionary", "Privacy"]
     assert "Dr. Gurumurthy" in legal.LICENSE and "PySide6" in legal.NOTICES
     _ = app

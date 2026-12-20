@@ -1092,9 +1092,12 @@ class GuidedPanel(QWidget):
                 it = QListWidgetItem(f"{x}   ({'opposite' if kind == 'antonyms' else kind[:-1] if kind == 'synonyms' else kind})")
                 it.setData(Qt.ItemDataRole.UserRole, x)
                 self.alts.addItem(it)
-        if d.get("senses"):
-            it = QListWidgetItem("Meaning: " + d["senses"][0]["definition"])
+        senses = d.get("senses") or []
+        shown = [s for s in senses if not s.get("source")][:1] + [s for s in senses if s.get("source")][:2]
+        for sn in shown or senses[:1]:
+            it = QListWidgetItem("Meaning: " + sn["definition"] + (f"  ({sn['source']})" if sn.get("source") else ""))
             it.setFlags(Qt.ItemFlag.NoItemFlags)
+            it.setToolTip(sn["definition"])
             self.alts.addItem(it)
         if self.alts.count() == 1:
             self.alts.addItem("(no alternatives in the dictionary)")

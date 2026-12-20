@@ -1276,7 +1276,8 @@ class LanguageEditor(QMainWindow):
             if c - {w.lower()}:
                 h.append("<p>Did you mean: " + ", ".join(f"<a href='look:{x}'>{x}</a>" for x in sorted(c)[:8]) + "</p>")
         for i, s in enumerate(d["senses"][:14], 1):
-            h.append(f"<p><b>{i}. ({s['pos']})</b> {_esc(s['definition'])}")
+            h.append(f"<p><b>{i}. ({s['pos']})</b> {_esc(s['definition'])}" +
+                     (f" <span style='color:gray'>— {_esc(s['source'])}</span>" if s.get("source") else ""))
             if s["examples"]:
                 h.append(f"<br><i>e.g. {_esc(s['examples'][0])}</i>")
             if s["synonyms"]:

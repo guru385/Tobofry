@@ -2,6 +2,7 @@
 
 MODULES = [
     ("document", "Document", "Your manuscript as pages: review, accept or reject changes, comments, approve."),
+    ("review", "Review one by one", "One suggestion at a time - accept, edit or skip - by mouse, keyboard or voice."),
     ("home", "Home Dashboard", "Projects, alerts, tasks and progress."),
     ("projects", "Project Manager", "Projects, manuscript versions, runs and every project file."),
     ("assistant", "AI Assistant & Commands", "Run any prompt or free command on your project files."),

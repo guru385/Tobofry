@@ -169,6 +169,19 @@ def lookup(word: str) -> dict:
                 for l in sim.lemmas():
                     ant += [a.name().replace("_", " ") for a in l.antonyms()]
 
+    try:
+        from . import research_dict as RD
+        entries = RD.lookup(word.strip())
+    except Exception:  # noqa: BLE001
+        entries = ()
+    for e in entries:
+        if e["definition"] or e["synonyms"]:
+            senses.append({"pos": "research term", "definition": e["definition"] or "(no definition in " +
+                           e["source"] + ")", "examples": [], "synonyms": e["synonyms"][:8], "source": e["source"]})
+        syn += e["synonyms"]
+        broader += e["broader"]
+        narrower += e["narrower"]
+
     def uniq(xs):
         return list(dict.fromkeys(x for x in xs if x.lower() != word.lower()))
     return {"word": word, "base": wn.morphy(w) or w, "senses": senses, "synonyms": uniq(syn)[:40],
@@ -350,6 +363,98 @@ histopathology histopathological spectrophotometer spectrophotometric spectrosco
 mass-spectrometry ftir xrd sem tem dls zeta rheology rheological viscoelastic bioinformatics bioinformatic
 in-house high-throughput workflow pipeline pipelines dataset datasets preprint preprints supplementary
 """.split())
+SCIENCE_WORDS |= set("""
+claudin claudins occludin occludins enterocyte enterocytes colonocyte colonocytes hemagglutinin haemagglutinin
+neuraminidase hydroxyapatite osteoprotegerin rankl peroxidation phytochrome phytochromes teratogenicity teratogenic
+upregulated upregulation downregulated downregulation upregulate downregulate cocultured coculture cocultures
+ferroptotic thylakoid thylakoids chloroplast chloroplasts phycocyanin phycobiliprotein cyanobacteria cyanobacterial
+microalgae microalgal macroalgae diatom diatoms dinoflagellate dinoflagellates zooplankton phytoplankton zebrafish
+medaka drosophila arabidopsis nematode nematodes rhizosphere endophyte endophytes endophytic mycorrhizal mycorrhiza
+rhizobia rhizobium phyllosphere secretome exosome exosomes extracellular intracellular transmembrane periplasmic
+cytosol cytosolic mitochondrion mitochondria mitochondrial lysosome lysosomes lysosomal endosome endosomes endosomal
+peroxisome peroxisomes ribosome ribosomes ribosomal nucleolus centrosome cilium cilia flagellum flagella pilus pili
+glycocalyx caspase caspases calpain cathepsin cathepsins metalloproteinase metalloproteinases mmp mmps integrin
+integrins cadherin cadherins selectin selectins chemotaxis chemotactic angiogenesis angiogenic vasculogenesis
+neurogenesis osteogenesis osteogenic chondrogenesis chondrogenic adipogenesis adipogenic myogenesis hematopoiesis
+haematopoiesis erythropoiesis osteoblast osteoblasts osteoclast osteoclasts osteocyte osteocytes chondrocyte
+chondrocytes adipocyte adipocytes podocyte podocytes astrocyte astrocytes microglia microglial oligodendrocyte
+oligodendrocytes neuron neurons neuronal synapse synapses synaptic dendrite dendrites dendritic axon axons axonal
+glia glial myelin myelination remyelination demyelination nociception nociceptive transcriptional
+posttranscriptional posttranslational epitranscriptomic splicing spliceosome isoform isoforms paralog paralogs
+ortholog orthologs orthologous homolog homologs homologous allele alleles allelic haplotype haplotypes
+polymorphism polymorphisms snp snps indel indels exome exomes genome genomes heterozygous homozygous heterozygosity
+codon codons anticodon promoter promoters enhancer enhancers chromatin nucleosome nucleosomes histone histones
+telomere telomeres telomerase centromere euchromatin heterochromatin sequencing resequencing metabarcoding
+barcoding nanopore illumina contig contigs scaffolding annotation annotations bioinformatically pangenome
+microbiomes dysbiosis eubiosis probiotic probiotics prebiotic prebiotics synbiotic synbiotics postbiotic
+postbiotics commensal commensals symbiont symbionts symbiotic mutualistic saprophytic biotrophic necrotrophic
+virion virions capsid capsids bacteriophage bacteriophages phage phages prophage lysogenic lytic serotype serotypes
+serovar serovars genotype genotypes phenotype phenotypes antigen antigens antigenic epitope epitopes immunogenic
+immunogenicity adjuvant adjuvants seroconversion seroprevalence neutralising neutralizing immunoglobulin
+immunoglobulins igg igm iga ige opsonization opsonisation phagocytosis phagocytic efferocytosis inflammaging
+senescence senescent immunosenescence chemoresistance radioresistance radiosensitivity chemosensitivity xenograft
+xenografts allograft allografts autograft biomarker biomarkers theranostic theranostics nanocarrier nanocarriers
+liposome liposomes liposomal micelle micelles dendrimer dendrimers nanofiber nanofibers nanofibre nanofibres
+electrospun electrospinning nanocomposite nanocomposites biopolymer biopolymers chitosan alginate gelatin collagen
+fibronectin laminin hyaluronic hyaluronan polycaprolactone pcl plga pla peg pegylated pegylation biodegradable
+biodegradation bioprinting bioink bioinks biofabrication osseointegration
+polymerase polymerases ligase ligases nuclease nucleases endonuclease exonuclease helicase topoisomerase
+transcriptase reductase oxidase oxidases dehydrogenase dehydrogenases transferase transferases hydrolase isomerase
+synthase synthetase lipase lipases protease proteases peptidase amylase cellulase laccase peroxidase catalase
+dismutase glutathione thioredoxin nadph nadh atp adp amp gtp camp cgmp ros rns lipoprotein lipoproteins
+apolipoprotein triglyceride triglycerides phospholipid phospholipids sphingolipid sphingolipids ceramide ceramides
+cholesterol eicosanoid eicosanoids prostaglandin prostaglandins leukotriene leukotrienes flavonoid flavonoids
+polyphenol polyphenols phenolic phenolics terpenoid terpenoids alkaloid alkaloids saponin saponins tannin tannins
+carotenoid carotenoids anthocyanin anthocyanins phytochemical phytochemicals metabolite metabolites
+chromatographic spectrometric spectroscopic electrophoresis electrophoretic immunoblot immunoblotting
+immunoprecipitation chip-seq rna-seq scrna-seq atac-seq crispri crispra qrt-pcr rt-pcr ddpcr flow-cytometry
+cytometry cytometric facs microarray microarrays microfluidic microfluidics lab-on-a-chip biosensor biosensors
+voltammetry voltammetric amperometric potentiometric impedimetric chronoamperometry electrocatalysis electrocatalyst
+electrocatalysts photocatalysis photocatalyst photocatalysts photocatalytic heterojunction heterojunctions
+perovskite perovskites graphene nanotube nanotubes fullerene fullerenes nanosheet nanosheets nanowire nanowires
+quantum nanocrystal nanocrystals mxene mxenes zeolite zeolites mesoporous microporous macroporous porosity
+crystallinity crystallite crystallites amorphous polycrystalline monocrystalline anisotropic anisotropy isotropic
+dielectric dielectrics ferroelectric piezoelectric pyroelectric thermoelectric magnetoresistance spintronics
+superconductor superconductors superconducting superconductivity semiconductor semiconductors bandgap optoelectronic
+optoelectronics photovoltaic photovoltaics electroluminescence photoluminescence luminescent phosphorescence
+plasmonic plasmonics metamaterial metamaterials photonic photonics lidar radar sonar interferometry interferometer
+spectrometer spectrometers diffractometer magnetometer accelerometer gyroscope tribology tribological
+hypervelocity aerodynamic aerodynamics hydrodynamic hydrodynamics magnetohydrodynamic thermodynamic thermodynamics
+turbulence turbulent laminar viscous inviscid compressible incompressible reynolds nusselt prandtl mach
+computational cfd fem finite-element meshing meshless discretization discretisation multiphysics
+nonlinear nonlinearity eigenvalue eigenvalues eigenvector eigenvectors stochastic deterministic markovian bayesian
+frequentist heteroscedasticity homoscedasticity multicollinearity autocorrelation autoregressive stationarity
+bootstrapping overfitting underfitting regularization regularisation hyperparameter hyperparameters backpropagation
+convolutional recurrent transformer transformers embedding embeddings tokenization tokenisation pretrained
+pretraining finetuning fine-tuning dataset datasets preprocessing postprocessing denoising segmentation
+classifier classifiers clustering unsupervised semi-supervised reinforcement explainability interpretability
+blockchain cybersecurity cryptographic cryptography encryption middleware microservices scalability scalable
+latency throughput bandwidth iot edge-computing geospatial geostatistical geostatistics remote-sensing landsat
+sentinel ndvi lidar photogrammetry hydrogeology hydrological hydrology geomorphology geomorphological sedimentology
+stratigraphy lithology petrology petrological mineralogy mineralogical geochemistry geochemical isotopic isotope
+isotopes radiocarbon paleoclimate palaeoclimate holocene pleistocene anthropocene aquifer aquifers groundwater
+evapotranspiration precipitation runoff watershed watersheds catchment catchments biodiversity ecosystem ecosystems
+ecotoxicology ecotoxicological bioaccumulation biomagnification eutrophication microplastic microplastics
+nanoplastics pollutant pollutants particulate particulates aerosol aerosols anthropogenic greenhouse decarbonization
+decarbonisation biofuel biofuels bioethanol biodiesel biogas biochar pyrolysis gasification torrefaction
+lignocellulosic lignocellulose hemicellulose lignin agronomic agronomy agroforestry agroecology agrochemical
+agrochemicals pesticide pesticides herbicide herbicides fungicide fungicides insecticide insecticides
+phytoremediation bioremediation biosorption adsorbent adsorbents adsorption desorption chemisorption physisorption
+isotherm isotherms kinetics stoichiometry stoichiometric enantiomer enantiomers enantioselective chirality chiral
+stereochemistry regioselective catalytic catalysis catalyst catalysts organocatalysis heterogeneous homogeneous
+ligand ligands chelate chelating chelation coordination organometallic polymerization polymerisation copolymer
+copolymers monomer monomers oligomer oligomers crosslinking crosslinked rheometer viscometry calorimetry calorimetric
+thermogravimetric dsc tga nmr esr epr xps uv-vis raman ftir saxs waxs afm stm edx eds bet
+epidemiology epidemiological seroepidemiology incidence prevalence morbidity mortality aetiology etiology
+pathophysiology pathophysiological comorbid multimorbidity polypharmacy pharmacovigilance pharmacogenomics
+pharmacogenetic nephrotoxicity hepatotoxicity cardiotoxicity neurotoxicity genotoxicity genotoxic mutagenic
+mutagenicity carcinogenic carcinogenicity tumorigenesis tumourigenesis oncogenic oncogene oncogenes metastasis
+metastatic metastases immunotherapy immunotherapies chemotherapy radiotherapy neoadjuvant adjuvant monoclonal
+biosimilar biosimilars bioequivalence pharmacodynamics nanomedicine telemedicine telehealth mhealth ehealth
+qualitative quantitative mixed-methods ethnographic ethnography phenomenological phenomenology thematic
+psychometric psychometrics cronbach likert sociodemographic socioeconomic sociocultural stakeholder stakeholders
+policymakers governance sustainability circularity econometric econometrics heterogeneous endogeneity
+""".split())
 BINOMIAL_END = re.compile(r"(a|us|um|is|ae|ii|i|ensis|oides|ica|icum|icus|ii|ium|es|ata|atus|osa|osus|alis|ale|ans|ens)$")
 
 
@@ -365,6 +470,74 @@ COMPOUND_ADJ = [r"debris free", r"high value", r"low cost", r"high cost", r"long
 COMPOUND_ADJ = [c for c in COMPOUND_ADJ if "(?!x)" not in c]
 NOT_NOUN_AFTER = {"and", "or", "to", "of", "in", "on", "at", "for", "by", "with", "is", "are", "was", "were", "be", "been",
                   "the", "a", "an", "than", "as", "that", "which", "but", "if", "so", "when", "while", "it", "they"}
+
+
+def _research_known(w, lw):
+    """Words of the built-in research dictionary (all fields). Organism names alone are accepted only when they are
+    not one letter away from a common word ('teh' is a genus, but in a paper it is a typo for 'the')."""
+    try:
+        from . import research_dict as RD
+        src = RD.word_sources(lw)
+    except Exception:  # noqa: BLE001
+        return False
+    if not src:
+        return False
+    if src & ~RD.TAXO:
+        return True
+    if w[:1].isupper() and len(lw) >= 4:
+        return True
+    cands = spell_candidates(lw)
+    return not (cands and word_freq(cands[0]) > 1e-6)
+
+
+SCI_PREFIXES = ("up", "down", "co", "pre", "post", "non", "anti", "re", "sub", "inter", "intra", "trans", "multi",
+                "micro", "nano", "macro", "bio", "hyper", "hypo", "over", "under", "de", "dis", "mis", "semi",
+                "pseudo", "poly", "mono", "auto", "cyto", "neuro", "immuno", "photo", "electro", "thermo", "hydro",
+                "geo", "eco", "meta", "para", "peri", "endo", "exo", "extra", "ultra", "supra", "infra", "mid",
+                "self", "cross", "counter", "pro", "phospho", "glyco", "lipo", "radio", "chemo", "magneto", "opto",
+                "piezo", "hetero", "homo", "iso", "bi", "tri", "tetra", "penta", "hexa", "oligo", "mega", "giga",
+                "kilo", "milli", "pico", "femto", "quasi", "post", "neo", "paleo", "proto", "cardio", "hepato",
+                "nephro", "osteo", "myo", "angio", "vaso", "dermato", "gastro", "entero", "uro", "onco", "patho",
+                "pharmaco", "toxico", "geno", "pheno", "trans")
+SCI_SUFFIXES = (("otic", ("osis",)), ("otically", ("osis",)), ("ations", ("e", "ate", "ize", "ise", "")),
+                ("ation", ("e", "ate", "ize", "ise", "")), ("icity", ("ic",)), ("ically", ("ic",)),
+                ("ogenic", ("ogen", "ogenesis")), ("ogenicity", ("ogen", "ogenic")), ("ylated", ("ylation",)),
+                ("ylation", ("yl", "ylate")), ("ized", ("ize", "")), ("ised", ("ise", "")), ("isation", ("ise", "ize")),
+                ("ization", ("ize", "ise")), ("ness", ("",)), ("ally", ("al",)), ("ity", ("", "e")),
+                ("ase", ("",)), ("ases", ("ase",)))
+
+
+def _plain_known(lw):
+    """Known without the slow 'nearby common word' test: dictionaries and inflections only."""
+    if lw in SCIENCE_WORDS or not _speller1().unknown([lw]) or lw in _wn_words() or morph_known(lw):
+        return True
+    try:
+        from . import research_dict as RD
+        return bool(RD.word_sources(lw) & ~RD.TAXO)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@lru_cache(maxsize=20000)
+def _affix_known(lw, depth=0):
+    """Scientific word-building: upregulated, cocultured, ferroptotic, peroxidation, teratogenicity, co-cultured."""
+    if "-" in lw:
+        parts = [p for p in lw.split("-") if p]
+        return bool(parts) and all(len(p) <= 2 or p in SCI_PREFIXES or _plain_known(p) or _affix_known(p, depth + 1)
+                                   for p in parts)
+    if depth > 1 or len(lw) < 6:
+        return False
+    for pre in SCI_PREFIXES:
+        rest = lw[len(pre):]
+        if lw.startswith(pre) and len(rest) >= 4 and (_plain_known(rest) or _affix_known(rest, depth + 1)):
+            return True
+    for suf, bases in SCI_SUFFIXES:
+        if lw.endswith(suf) and len(lw) - len(suf) >= 3:
+            stem = lw[: -len(suf)]
+            for b in bases:
+                if _plain_known(stem + b):
+                    return True
+    return False
 
 
 class Checker:
@@ -383,6 +556,10 @@ class Checker:
             return True
         if lw in _wn_words():
             return True
+        if _research_known(w, lw):
+            return True
+        if _affix_known(lw) and not [c for c in spell_candidates(lw) if word_freq(c) > 1e-6 and not lw.endswith(c)]:
+            return True     # re+sluts is not a word: 'resluts' is a typo for 'results'
 
         # accept British/American variants of known words
         for rx, rep in UK_US:
@@ -569,7 +746,7 @@ class Checker:
             cand = [c for c in spell_candidates(w.lower()) if word_freq(c) > 2e-7][:4]
             if w[:1].isupper():
                 # a capitalised word may be a name (Kumar, Iridium): point it out, never change it automatically
-                if cand and word_freq(cand[0]) > 1e-5 and len(w) > 3:
+                if cand and word_freq(cand[0]) > 1e-5 and (len(w) > 3 or word_freq(cand[0]) > 1e-3):
                     add(m.start(), m.end(), "Spelling", f"Check the spelling of '{w}' (if it is a name, ignore this). "
                         f"Did you mean '{_match_case(w, cand[0])}'?", [], "spelling_name")
                 continue

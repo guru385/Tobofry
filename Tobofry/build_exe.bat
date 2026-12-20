@@ -3,6 +3,8 @@ REM Build Tobofry.exe on your own Windows PC (Python 3.10+ from python.org requi
 REM Tobofry - created by Dr. Gurumurthy
 cd /d "%~dp0"
 python -m pip install -r requirements.txt pyinstaller
+REM Research dictionary (downloads free word lists once; skipped sources are listed, the build goes on)
+if not exist tobofry\data\research_dict.db.gz python tools\build_research_dict.py --out tobofry\data\research_dict.db.gz
 python make_version_file.py version_info.txt
 python -m PyInstaller --noconfirm --onefile --windowed --name Tobofry ^
   --icon assets/tobofry.ico --version-file version_info.txt ^

@@ -755,6 +755,9 @@ class SettingsPage(QWidget):
         from .grammarpacks import GrammarPacks
         self.gpacks = GrammarPacks(self.app)
         lv.addWidget(self.gpacks)
+        from .voicebox import VoiceBox
+        self.voicebox = VoiceBox(self.app)
+        lv.addWidget(self.voicebox)
         lit = QGroupBox("Literature and safety")
         lf = QFormLayout(lit)
         self.email = QLineEdit(cfg["contact_email"])

@@ -132,6 +132,25 @@ class GuidedReview:
             return {"word": word, "error": str(e)}
         return d
 
+    @staticmethod
+    def same_form(word, alt):
+        """Puts an alternative into the same form as the word it replaces: launched -> 'established', 'set up'."""
+        irregular = {"set": "set", "put": "put", "cut": "cut", "make": "made", "take": "taken", "give": "given",
+                     "find": "found", "get": "got", "go": "gone", "begin": "begun", "run": "run", "show": "shown",
+                     "build": "built", "hold": "held", "keep": "kept", "lead": "led", "bring": "brought",
+                     "think": "thought", "send": "sent", "spend": "spent", "lose": "lost", "leave": "left"}
+        w = word.lower()
+        parts = alt.split()
+        head = parts[0]
+        if w.endswith("ed") and not head.endswith("ed"):
+            head = irregular.get(head, head + "d" if head.endswith("e") else
+                                 (head[:-1] + "ied" if head.endswith("y") and head[-2:-1] not in "aeiou" else head + "ed"))
+        elif w.endswith("ing") and not head.endswith("ing"):
+            head = (head[:-1] if head.endswith("e") and not head.endswith("ee") else head) + "ing"
+        elif w.endswith("s") and not w.endswith("ss") and not head.endswith("s") and len(parts) == 1:
+            head = head + ("es" if head.endswith(("s", "x", "z", "ch", "sh")) else "s")
+        return " ".join([head] + parts[1:])
+
     def word_choice_item(self, word_start, word_end, new_word):
         """A suggestion made from a word you clicked and an alternative you picked."""
         cur = self.current()
