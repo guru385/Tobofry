@@ -72,9 +72,10 @@ The source code of Qt and PySide6 is available at https://code.qt.io. The LGPL-3
 https://www.gnu.org/licenses/lgpl-3.0.html.
 
 ## Online services
-Tobofry can connect to OpenAlex, Crossref, PubMed/NCBI, Europe PMC, Semantic Scholar, DOAJ,
+Tobofry can connect to OpenAlex, Crossref, Unpaywall, PubMed/NCBI, Europe PMC, Semantic Scholar, DOAJ,
 UniProt, PDBe, AlphaFold DB, Reactome, STRING, PubChem, ChEMBL, Lens.org, Zotero, GitHub and the
-Citation Style Language styles repository (CC BY-SA 3.0), plus the AI provider you choose. These
+Citation Style Language styles repository (CC BY-SA 3.0), plus the AI provider you choose, and - only with your own key - Winston AI and PlagiarismCheck.org for
+similarity checks. These
 services are not part of Tobofry. Their data and terms of use belong to their providers, and
 you are responsible for following those terms (and for your own API keys).
 

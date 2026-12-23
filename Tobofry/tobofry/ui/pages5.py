@@ -863,7 +863,8 @@ class PDFLibraryPage(_Page):
         self.v.addWidget(split, 1)
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.addLayout(_row(_btn("Add PDFs...", self.add, True), _btn("Add a folder...", self.add_folder)))
+        lv.addLayout(_row(_btn("Add PDFs...", self.add, True), _btn("Add a folder...", self.add_folder),
+                          _btn("Find full text...", self.find_full_text)))
         self.docs = QListWidget()
         self.docs.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.docs.itemDoubleClicked.connect(lambda it: open_path(it.data(Qt.ItemDataRole.UserRole)["path"]))
@@ -907,6 +908,16 @@ class PDFLibraryPage(_Page):
     def add(self):
         fs, _ = pick_files(self, "PDFs", "", "PDF (*.pdf)")
         self._add(fs)
+
+    def find_full_text(self):
+        from PySide6.QtWidgets import QInputDialog
+        txt, ok = QInputDialog.getText(self, "Find full text", "DOI or title of the paper:")
+        if ok and txt.strip():
+            from .fulltext_dialog import find_full_text
+            ref = {"doi": txt.strip()} if txt.strip().lower().startswith(("10.", "doi:", "https://doi.org")) else \
+                {"title": txt.strip()}
+            self._ftd = find_full_text(self.app, ref, self)
+            self._ftd.finished.connect(lambda *_: self.refresh())
 
     def add_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Folder with PDFs")

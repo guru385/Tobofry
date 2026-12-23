@@ -394,7 +394,7 @@ class ReferencesPage(_Page):
                               _btn("Export EndNote XML", lambda: self.exp("xml")),
                               _btn("Add reference", self.add_ref), _btn("Edit selected", self.edit_ref),
                               _btn("Remove duplicates", self.dedupe), _btn("Delete selected", self.delete),
-                              _btn("Send to Zotero", self.zotero)))
+                              _btn("Send to Zotero", self.zotero), _btn("Find full text", self.full_text)))
         self.style_cb = QComboBox()
         self.style_cb.addItems(list(styles.STYLES))
         self.style_lbl = QLabel("")
@@ -406,7 +406,8 @@ class ReferencesPage(_Page):
         self.v.addWidget(self.search)
         self.tab = _table(["Authors", "Year", "Title", "Journal", "DOI", "Note"])
         self.tab.itemDoubleClicked.connect(lambda *_: self.edit_ref())
-        context_menu(self.tab, [("Edit...", self.edit_ref), ("Open DOI", lambda: self.open_doi(self.tab.currentItem())),
+        context_menu(self.tab, [("Find full text (legal sources)...", lambda: self.full_text()),
+                                ("Edit...", self.edit_ref), ("Open DOI", lambda: self.open_doi(self.tab.currentItem())),
                                 None, ("Delete", self.delete)])
         self.v.addWidget(self.tab, 1)
         self.info = QLabel("")
@@ -510,6 +511,16 @@ class ReferencesPage(_Page):
         if d.exec() == QDialog.DialogCode.Accepted:
             self.app.db.add_reference(self.app.current_pid, d.value())
             self.refresh()
+
+    def full_text(self):
+        row = self.tab.currentRow()
+        if not self.need(row >= 0, "Select a reference first."):
+            return
+        rid = self.tab.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        rec = next((r for r in self.lib if r["_id"] == rid), None)
+        if rec:
+            from .fulltext_dialog import find_full_text
+            self._ftd = find_full_text(self.app, rec, self)
 
     def edit_ref(self):
         row = self.tab.currentRow()

@@ -730,44 +730,182 @@ class PapersPage(QWidget):
 
 
 # ====================================================================== 5 Check
+def _level(pct):
+    """Colour and words for a similarity percentage (UGC 2018 levels for Indian HEIs)."""
+    if pct is None:
+        return "#374151", "no percentage found in the report"
+    if pct <= 10:
+        return "#15803d", "acceptable (UGC Level 0: up to 10%)"
+    if pct <= 40:
+        return "#b45309", "needs revision (UGC Level 1: 10-40%)"
+    return "#b91c1c", "too high (UGC Level 2-3: above 40%)"
+
+
 class CheckPage(QWidget):
+    """5 Check: a free private quick check, the official report (DrillBit / Turnitin / iThenticate) and an optional
+    paid instant check - each in one card, the result below."""
     title = "Checks"
 
     def __init__(self, app):
         super().__init__()
         self.app = app
+        from .pages2 import Worker
         v = QVBoxLayout(self)
-        v.setContentsMargins(28, 22, 28, 22)
-        v.setSpacing(16)
-        v.addWidget(QLabel("<span style='font-size:18pt;font-weight:700'>5  Check</span>   <span style='color:#4b5563'>"
-                           "Before you submit.</span>"))
-        row = QHBoxLayout()
-        row.setSpacing(16)
-        for title, text, key in (
-                ("Similarity (plagiarism)", "Compares your paper with open-access papers on the web, or with Turnitin if "
-                 "your institution's key is set.", "plagiarism"),
-                ("Integrity", "Statistics that do not add up, retracted references, duplicated images, missing "
-                 "declarations.", "integrity"),
-                ("Language", "A final spelling, grammar and style pass over the whole paper.", "language")):
-            c, cv = _card()
-            cv.addWidget(QLabel(f"<b style='font-size:13pt'>{title}</b>"))
-            lab = QLabel(text)
-            lab.setWordWrap(True)
-            lab.setStyleSheet("color:#374151")
-            cv.addWidget(lab)
-            cv.addStretch(1)
-            cv.addWidget(_button("Open \u203a", lambda k=key: self.app.goto(k), PLAIN))
-            row.addWidget(c, 1)
-        v.addLayout(row)
+        v.setContentsMargins(26, 18, 26, 18)
+        v.setSpacing(12)
+        head = QHBoxLayout()
+        head.addWidget(QLabel("<span style='font-size:18pt;font-weight:700'>5  Check</span>"))
+        self.which = QLabel("")
+        self.which.setStyleSheet("color:#4b5563;font-size:11pt")
+        head.addWidget(self.which, 1)
         self.done = _button("", self._toggle, BIG_GREEN.replace("13pt", "11pt"))
-        v.addWidget(self.done, 0, Qt.AlignmentFlag.AlignLeft)
-        v.addStretch(1)
+        head.addWidget(self.done)
+        v.addLayout(head)
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        # -- A: quick check, free and private
+        a, av = _card()
+        av.addWidget(QLabel("<b style='font-size:12.5pt'>Quick check</b><br><span style='color:#15803d'>Free · "
+                            "private</span>"))
+        t = QLabel("Compares your paper with your other papers, the literature saved in this project and open-access "
+                   "papers. Only short phrases are searched online; your file is never uploaded.")
+        t.setWordWrap(True)
+        t.setStyleSheet("color:#374151")
+        av.addWidget(t)
+        av.addStretch(1)
+        self.b_quick = _button("Run quick check", self.quick, BIG_GREEN.replace("13pt", "11pt"))
+        av.addWidget(self.b_quick)
+        row.addWidget(a, 1)
+        # -- B: official report
+        b, bv = _card()
+        bv.addWidget(QLabel("<b style='font-size:12.5pt'>Official report</b><br><span style='color:#1d4ed8'>"
+                            "DrillBit · Turnitin · iThenticate</span>"))
+        from PySide6.QtWidgets import QComboBox
+        from ..services import similarity as SIM
+        self.service = QComboBox()
+        for name in SIM.OFFICIAL:
+            self.service.addItem(name)
+        self.service.setCurrentText(app.cfg.get("official_checker", next(iter(SIM.OFFICIAL))))
+        self.service.currentTextChanged.connect(lambda t_: self._save("official_checker", t_))
+        bv.addWidget(self.service)
+        t = QLabel("DrillBit is free for Indian university teachers and PhD guides (ShodhShuddhi, INFLIBNET); ask your "
+                   "library for an account.")
+        t.setWordWrap(True)
+        t.setStyleSheet("color:#4b5563")
+        bv.addWidget(t)
+        bv.addStretch(1)
+        bv.addWidget(_button("1   Make a clean copy (no references, no quotes)", self.clean, PLAIN))
+        bv.addWidget(_button("2   Open the website and upload it", self.open_site, PLAIN))
+        bv.addWidget(_button("3   Add the report PDF you downloaded...", self.add_report, PLAIN))
+        row.addWidget(b, 1)
+        # -- C: paid instant check
+        c, cv = _card()
+        cv.addWidget(QLabel("<b style='font-size:12.5pt'>Instant check</b><br><span style='color:#b45309'>Optional"
+                            " · needs your own paid key</span>"))
+        self.paid = QComboBox()
+        self.paid.addItem("Winston AI (result at once; 2 credits per word)", "winston")
+        self.paid.addItem("PlagiarismCheck.org (result in minutes)", "plagcheck")
+        self.paid.setCurrentIndex(max(0, self.paid.findData(app.cfg.get("paid_checker", "winston"))))
+        self.paid.currentIndexChanged.connect(lambda _: (self._save("paid_checker", self.paid.currentData()),
+                                                         self._load_key()))
+        cv.addWidget(self.paid)
+        self.key = QLineEdit()
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setPlaceholderText("Paste your API key once (kept in Windows Credential Manager)")
+        self.key.editingFinished.connect(self._store_key)
+        cv.addWidget(self.key)
+        t = QLabel("Only the text of your paper is sent (not the file). Searches mainly the web.")
+        t.setWordWrap(True)
+        t.setStyleSheet("color:#4b5563")
+        cv.addWidget(t)
+        cv.addStretch(1)
+        self.b_paid = _button("Check now", self.paid_check, PLAIN)
+        cv.addWidget(self.b_paid)
+        row.addWidget(c, 1)
+        v.addLayout(row)
+        # -- result and history
+        res = QHBoxLayout()
+        res.setSpacing(14)
+        from PySide6.QtWidgets import QTextBrowser
+        self.out = QTextBrowser()
+        self.out.setOpenExternalLinks(True)
+        self.out.setStyleSheet("QTextBrowser{background:white;border:1px solid #e5e7eb;border-radius:12px;"
+                               "padding:10px}")
+        res.addWidget(self.out, 3)
+        hv = QVBoxLayout()
+        hv.addWidget(QLabel("<b>Checks of this paper</b>"))
+        self.hist = QListWidget()
+        self.hist.itemClicked.connect(lambda it: self._show(it.data(Qt.ItemDataRole.UserRole)))
+        self.hist.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.hist.customContextMenuRequested.connect(self._hist_menu)
+        hv.addWidget(self.hist, 1)
+        links = QHBoxLayout()
+        links.addWidget(_button("Integrity checks \u203a", lambda: self.app.goto("integrity"), LINK))
+        links.addWidget(_button("Final language pass \u203a", lambda: self.app.goto("language"), LINK))
+        links.addWidget(_button("All options \u203a", lambda: self.app.goto("plagiarism"), LINK))
+        hv.addLayout(links)
+        res.addLayout(hv, 2)
+        v.addLayout(res, 1)
+        self.w = Worker(self, self._done, on_fail=self._fail)
+        self._load_key()
+
+    # ------------------------------------------------------------------ helpers
+    def _save(self, k, val):
+        from .. import config
+        self.app.cfg[k] = val
+        config.save_config(self.app.cfg)
+
+    def _key_name(self):
+        return {"winston": "Winston AI", "plagcheck": "PlagiarismCheck.org"}[self.paid.currentData()]
+
+    def _load_key(self):
+        from .. import config
+        self.key.setText(config.get_api_key(self.app.cfg, self._key_name()) or "")
+
+    def _store_key(self):
+        from .. import config
+        where = config.set_api_key(self.app.cfg, self._key_name(), self.key.text().strip())
+        config.save_config(self.app.cfg)
+        if self.key.text().strip():
+            self.app.status(f"{self._key_name()} key saved in {where}.")
+
+    def _doc(self):
+        doc = self.app.current_doc()
+        if not doc:
+            QMessageBox.information(self, "Tobofry", "Add your paper first (1 Paper).")
+        return doc
+
+    def _folder(self):
+        p = self.app.db.get_project(self.app.current_pid)
+        f = Path(p["folder"]) / "similarity"
+        f.mkdir(parents=True, exist_ok=True)
+        return f
 
     def refresh(self):
         pid = self.app.current_pid
-        self.done.setText("Checks are done \u2713  (click to undo)" if pid and "check" in progress(self.app, pid)
+        uid = self.app.current_uid() if pid else None
+        u = self.app.db.get_upload(uid) if uid else None
+        self.which.setText(f"   Checking version {u['version']} of \u2018{self.app.db.get_project(pid)['name']}\u2019"
+                           if u else "   Add your paper first.")
+        self.done.setText("Checks done \u2713 (click to undo)" if pid and "check" in progress(self.app, pid)
                           else "Mark the checks as done")
         self.done.setEnabled(bool(pid))
+        self.hist.clear()
+        if pid:
+            from ..services import similarity as SIM
+            for r in SIM.history(self._folder()):
+                pct = r.get("overall")
+                it = QListWidgetItem(f"{r.get('date', '')[:16]}   {r.get('service', '')}   " +
+                                     (f"{pct:.0f}%" if isinstance(pct, (int, float)) else "?"))
+                it.setData(Qt.ItemDataRole.UserRole, r)
+                col, _ = _level(pct if isinstance(pct, (int, float)) else None)
+                it.setForeground(__import__("PySide6.QtGui", fromlist=["QColor"]).QColor(col))
+                self.hist.addItem(it)
+            if self.hist.count() and not self.out.toPlainText().strip():
+                self._show(self.hist.item(0).data(Qt.ItemDataRole.UserRole))
+        if not self.hist.count():
+            self.out.setHtml("<p style='color:#4b5563;font-size:11pt'>No checks yet. Start with the free <b>Quick "
+                             "check</b>; before you submit, get the <b>Official report</b>.</p>")
 
     def _toggle(self):
         pid = self.app.current_pid
@@ -775,6 +913,168 @@ class CheckPage(QWidget):
             mark(self.app, pid, "check", "check" not in progress(self.app, pid))
             self.refresh()
             self.app._paper_bar_refresh()
+
+    # ------------------------------------------------------------------ the three checks
+    def quick(self):
+        doc = self._doc()
+        if not doc or self.w.busy():
+            return
+        from ..services import integrity, oasim, similarity as SIM
+        db, pid = self.app.db, self.app.current_pid
+
+        def job():
+            from ..core.extract import read_manuscript
+            text, info = SIM.paper_text(doc)
+            src = [(f"{r.get('title', '')[:90]} ({r.get('year', '')})", r["abstract"])
+                   for r in db.list_lit(pid) if r.get("abstract")]
+            for pr in db.list_projects(include_archived=True):
+                if pr["id"] == pid:
+                    continue
+                for u in db.list_uploads(pr["id"])[:1]:
+                    try:
+                        src.append((f"Your paper: {pr['name']}", read_manuscript(u["stored_path"]).full_text()))
+                    except Exception:  # noqa: BLE001
+                        pass
+            local = integrity.similarity(text, src) if src else {"overall": 0.0, "sources": []}
+            try:
+                online = oasim.check(text, 25)
+            except Exception as e:  # noqa: BLE001
+                online = {"overall": None, "sources": [], "error": str(e).splitlines()[0]}
+            sources = sorted(local["sources"] + online["sources"], key=lambda s: -s["percent"])
+            overall = max(local["overall"], online["overall"] or 0)
+            return {"service": "Quick check (free)", "overall": round(overall, 1), "sources": sources[:40],
+                    "note": ("Open-access search: " + online["error"]) if online.get("error") else "", **info}
+        self.out.setHtml("<p style='font-size:12pt'>Checking... (about a minute)</p>")
+        self.w.start(job)
+
+    def clean(self):
+        doc = self._doc()
+        if not doc:
+            return None
+        from ..services import similarity as SIM
+        out, info = SIM.clean_copy(doc, self._folder())
+        self.app.status(f"Clean copy saved: {out.name} ({info['words']} words; reference list "
+                        f"{'removed' if info['reference_list_removed'] else 'not found'}; {info['quotes_removed']} "
+                        "long quotations removed).")
+        open_path(out.parent)
+        return out
+
+    def open_site(self):
+        import webbrowser
+        from ..services import similarity as SIM
+        if not list(self._folder().glob("*_for_similarity_check.docx")):
+            if self.clean() is None:
+                return
+        webbrowser.open(SIM.OFFICIAL[self.service.currentText()])
+        self.app.status("Sign in, upload the clean copy (its folder is open), then download the report PDF and add "
+                        "it with step 3.")
+
+    def add_report(self):
+        if not self._doc():
+            return
+        from PySide6.QtWidgets import QFileDialog
+        f, _ = QFileDialog.getOpenFileName(self, "The similarity report you downloaded", str(Path.home() / "Downloads"),
+                                           "Reports (*.pdf *.html *.htm)")
+        if not f:
+            return
+        import shutil
+        from ..services import similarity as SIM
+        dst = self._folder() / Path(f).name
+        if Path(f).resolve() != dst.resolve():
+            shutil.copy2(f, dst)
+        try:
+            r = SIM.read_report(dst)
+        except Exception:  # noqa: BLE001
+            r = {"percent": None, "service": "Other"}
+        pct = r["percent"]
+        if pct is None:
+            from PySide6.QtWidgets import QInputDialog
+            val, ok = QInputDialog.getDouble(self, "Similarity", "Tobofry could not read the percentage from this "
+                                             "report. What overall similarity does it show (%)?", 0, 0, 100, 1)
+            pct = val if ok else None
+        service = r["service"] if r["service"] != "Other" else self.service.currentText().split(" (")[0]
+        res = {"service": f"{service} report", "overall": pct, "sources": [], "report": str(dst)}
+        SIM.save_result(self._folder(), res)
+        self.refresh()
+        self._show(res)
+        if pct is not None and pct <= 10 and "check" not in progress(self.app, self.app.current_pid):
+            if QMessageBox.question(self, "Tobofry", f"Similarity {pct:.0f}% is acceptable. Mark step 5 as done?") \
+                    == QMessageBox.StandardButton.Yes:
+                self._toggle()
+
+    def paid_check(self):
+        doc = self._doc()
+        if not doc or self.w.busy():
+            return
+        key = self.key.text().strip()
+        if not key:
+            QMessageBox.information(self, "Tobofry", f"Paste your {self._key_name()} API key first (you get it from "
+                                    "your account on their website).")
+            return
+        self._store_key()
+        from ..services import similarity as SIM
+        text, info = SIM.paper_text(doc)
+        svc = self.paid.currentData()
+        cost = SIM.estimate_credits(text, svc)
+        if QMessageBox.question(self, "Tobofry", f"Send the text of your paper ({info['words']:,} words, references "
+                                f"and quotations removed) to {self._key_name()}?\n\nThis uses about {cost:,} credits "
+                                "of your account.") != QMessageBox.StandardButton.Yes:
+            return
+        self.out.setHtml(f"<p style='font-size:12pt'>Checking with {self._key_name()}...</p>")
+        if svc == "winston":
+            self.w.start(lambda: SIM.winston(text, key))
+        else:
+            self.w.start(lambda: SIM.plagcheck(text, key))
+
+    # ------------------------------------------------------------------ results
+    def _done(self, res):
+        from ..services import similarity as SIM
+        if self.app.current_pid:
+            SIM.save_result(self._folder(), res)
+        self.refresh()
+        self._show(res)
+
+    def _fail(self, msg):
+        self.out.setHtml(f"<p style='color:#b91c1c;font-size:11pt'>The check did not finish: {msg}</p>")
+
+    def _show(self, r):
+        import html as _h
+        pct = r.get("overall")
+        pct = pct if isinstance(pct, (int, float)) else None
+        col, words = _level(pct)
+        h = [f"<p style='color:#4b5563'>{_h.escape(r.get('service', ''))} · {_h.escape(r.get('date', ''))}</p>",
+             f"<p style='font-size:26pt;font-weight:700;color:{col};margin:0'>"
+             f"{'?' if pct is None else f'{pct:.0f}%'} <span style='font-size:12pt'>similarity</span></p>",
+             f"<p style='color:{col};font-size:11pt'>{words}</p>"]
+        if r.get("report"):
+            h.append(f"<p><a href='file:///{_h.escape(str(r['report']).replace(chr(92), '/'))}'>Open the report</a></p>")
+        if r.get("tricks"):
+            h.append("<p style='color:#b91c1c'>The checker found hidden characters or look-alike letters in the text.</p>")
+        if r.get("note"):
+            h.append(f"<p style='color:#6b7280'>{_h.escape(r['note'])}</p>")
+        for s in (r.get("sources") or [])[:25]:
+            link = f" <a href='{_h.escape(s.get('url', ''))}'>open</a>" if s.get("url") else ""
+            h.append(f"<p style='margin-bottom:2px'><b>{s.get('percent', 0):.1f}%</b> {_h.escape(s.get('source', ''))}"
+                     f"{link}</p>")
+            h += [f"<div style='color:#4b5563;margin-left:14px'>\u2026{_h.escape(x[:220])}\u2026</div>"
+                  for x in (s.get("sentences") or [])[:3]]
+        if not r.get("sources") and r.get("service", "").startswith("Quick"):
+            h.append("<p style='color:#15803d'>No overlapping passages found in the sources checked.</p>")
+        h.append("<p style='color:#6b7280'>Overlap is not plagiarism by itself: cited, quoted and standard methods text "
+                 "often matches. For submission, journals use their own iThenticate check.</p>")
+        self.out.setHtml("".join(h))
+
+    def _hist_menu(self, pos):
+        it = self.hist.itemAt(pos)
+        if it is None:
+            return
+        r = it.data(Qt.ItemDataRole.UserRole)
+        m = QMenu(self)
+        m.addAction("Show", lambda: self._show(r))
+        if r.get("report"):
+            m.addAction("Open the report", lambda: open_path(r["report"]))
+        m.addAction("Delete this record", lambda: (Path(r["file"]).unlink(missing_ok=True), self.refresh()))
+        _popup(m, self.hist.viewport().mapToGlobal(pos))
 
 
 # ====================================================================== More tools
